@@ -258,6 +258,33 @@ check "gate not enabled -> allowed"           0 commit-gate-check.sh "$J"
 
 mkdir -p "$repo/.claude/.commit-gate"
 check "enabled, no marker -> blocked"         2 commit-gate-check.sh "$J"
+
+# The words "git commit" in data are not a commit; every spelling of a real one still is.
+gate_cmd() { jq -n --arg c "$1" --arg d "$repo" '{tool_input:{command:$c},cwd:$d}'; }
+says=$'[{"impact":"A plain git commit would record it","evidence":"git log -p (the last commit)"}]'
+check "git commit in heredoc data ignored"    0 commit-gate-check.sh "$(gate_cmd $'python3 put.py --slot a <<\'JSON\'\n'"$says"$'\nJSON')"
+check "same with <<- and a second heredoc"    0 commit-gate-check.sh "$(gate_cmd $'cat <<-A > a; cat <<B > b\n\tgit commit\n\tA\ngit commit\nB\nls')"
+check "another git verb, then the word commit" 0 commit-gate-check.sh "$(gate_cmd $'git diff HEAD > d\necho "--- commit abc"; git show abc')"
+check "commit after a heredoc -> blocked"     2 commit-gate-check.sh "$(gate_cmd $'cat > n <<\'E\'\ntext\nE\ngit commit -F n')"
+check "commit reading a heredoc -> blocked"   2 commit-gate-check.sh "$(gate_cmd $'git commit -F - <<\'E\'\nmsg --dry-run\nE')"
+check "heredoc fed to a shell -> blocked"     2 commit-gate-check.sh "$(gate_cmd $'bash <<\'E\'\ngit commit -m x\nE')"
+check "heredoc run by python -> blocked"      2 commit-gate-check.sh "$(gate_cmd $'python3 - <<\'E\'\nimport os; os.system("git commit -m x")\nE')"
+check "script written, then run -> blocked"   2 commit-gate-check.sh "$(gate_cmd $'cat > x.sh <<\'E\'\ngit commit -m x\nE\n./x.sh')"
+check "unterminated heredoc -> blocked"       2 commit-gate-check.sh "$(gate_cmd $'echo $((1<<3))\ngit commit -m x')"
+check "git -C with a substitution -> blocked" 2 commit-gate-check.sh "$(gate_cmd 'git -C $(git rev-parse --show-toplevel) commit -m x')"
+check "git -c with quoted value -> blocked"   2 commit-gate-check.sh "$(gate_cmd 'git -c user.name="A; B" --no-pager commit -m x')"
+check "options in a variable -> blocked"      2 commit-gate-check.sh "$(gate_cmd 'git $OPTS commit -m x')"
+check "quoted options variable -> blocked"     2 commit-gate-check.sh "$(gate_cmd 'git "$OPTS" commit -m x')"
+check "quoted options array -> blocked"        2 commit-gate-check.sh "$(gate_cmd 'git "${ARGS[@]}" commit -m x')"
+check "quoted -C -> blocked"                   2 commit-gate-check.sh "$(gate_cmd "git \"-C\" $repo commit -m x")"
+check "quoted option with escaped quotes -> blocked" 2 commit-gate-check.sh "$(gate_cmd 'git "-cuser.name=\"A B\"" commit -m x')"
+check "options from a command -> blocked"  2 commit-gate-check.sh "$(gate_cmd 'git $(cat opts) commit -m x')"
+check "options from a default -> blocked"  2 commit-gate-check.sh "$(gate_cmd 'git ${OPTS:-a b} commit -m x')"
+check "a quoted path after git -> allowed" 0 commit-gate-check.sh "$(gate_cmd 'grep git "docs/" commit.md')"
+check "--attr-source with a value -> blocked"  2 commit-gate-check.sh "$(gate_cmd 'git --attr-source HEAD commit -m x')"
+check "heredoc fed to \$SHELL -> blocked"      2 commit-gate-check.sh "$(gate_cmd $'"$SHELL" <<\'E\'\ngit commit -m x\nE')"
+check "heredoc read by python -> blocked"      2 commit-gate-check.sh "$(gate_cmd $'python3 <<\'E\'\nimport os; os.system("git commit -m x")\nE')"
+check "continued line -> blocked"             2 commit-gate-check.sh "$(gate_cmd $'git \\\n  commit -m x')"
 check "--dry-run ignored"                     0 commit-gate-check.sh "{\"tool_input\":{\"command\":\"git commit --dry-run\"},\"cwd\":\"$repo\"}"
 
 ( cd "$repo" && git diff --cached | sha256sum | cut -d' ' -f1 > .claude/.commit-gate/last-pass )
@@ -387,6 +414,8 @@ fi
 check "git -C to a non-gated repo -> allowed" 0 commit-gate-check.sh "$(cg "$repo"  "git -C $plain commit -m x")"
 check "git -C to the gated repo -> blocked"   2 commit-gate-check.sh "$(cg "$plain" "git -C $repo commit -m x")"
 check "quoted -C path honoured"               2 commit-gate-check.sh "$(cg "$plain" "git -C \\\"$repo\\\" commit -m x")"
+check "quoted -C option honoured"            2 commit-gate-check.sh "$(cg "$plain" "git \\\"-C\\\" $repo commit -m x")"
+check "single-quoted -C option honoured"     2 commit-gate-check.sh "$(cg "$plain" "git '-C' $repo commit -m x")"
 check "-C is relative to the cd in effect"    2 commit-gate-check.sh "$(cg "$plain" "cd $thome && git -C gated commit -m x")"
 check "-C options are cumulative"             2 commit-gate-check.sh "$(cg "$plain" "git -C $thome -C gated commit -m x")"
 check "missing -C target keeps the dir"       2 commit-gate-check.sh "$(cg "$plain" "cd $repo && git -C nope commit -m x")"

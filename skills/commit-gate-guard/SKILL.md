@@ -1,12 +1,13 @@
 ---
 name: commit-gate-guard
-description: Pre-commit review gate. Runs one small, bounded review pass over everything changed since the last recorded review — not just the staged diff — and blocks the commit on a CRITICAL/IMPORTANT finding. Use before `git commit`, after applying a fix. Projects add their own runtime/browser checks on top.
+description: Pre-commit review gate. Reviews everything changed since the last recorded review — not just the staged diff. With review-all installed it runs `/review-all gate --fix`, which fixes CRITICAL/IMPORTANT/DEBT findings and reviews the edits; otherwise one read-only agent reviews. Blocks the commit while a finding stays open. Use before `git commit`, after applying a fix. Projects add their own runtime/browser checks on top.
 ---
 
 # Commit Gate-Guard (generic)
 
-A pre-commit **review** gate. You verify — you do NOT commit, do NOT amend, do NOT edit
-source. Return a one-line verdict with evidence.
+A pre-commit **review** gate. You do NOT commit, amend or push. Source is edited only by
+`/review-all gate --fix` (step 3a), never by hand from here. Return a one-line verdict with
+evidence.
 
 ## Why this exists
 
@@ -20,9 +21,9 @@ and it reached the merge request. Typecheck, lint, the browser check and the who
 suite were green — because the specs were written by the same author, in the same pass, under
 the same wrong assumption. A human reviewer caught it afterwards.
 
-So: **review the delta since the last review, every time, before committing.** One small pass.
-It is not a substitute for a full review; it closes the window a full review structurally
-cannot see.
+So: **review the delta since the last review, every time, before committing** — and when the
+review fixes something, review that fix too. This closes the window a review structurally
+cannot see: its own aftermath.
 
 ## Procedure
 
@@ -53,15 +54,100 @@ Do not anchor the baseline on a review tool's findings log. A run that finds not
 nothing, so "no entry" and "never ran" are indistinguishable — the marker below is what makes
 this reliable.
 
-### 3. One small review pass
+### 3. Review the delta
 
 Skip **only** when the delta touches no code (docs, `*.md`, `.claude/`, config-only). Say
 `review: N/A (no code in delta)` and go to the marker.
 
+Which review runs depends on what is installed:
+
+```sh
+grep -ls 'gate --fix' ~/.claude/plugins/cache/*/review-all/*/skills/review-all/references/phase-gate.md \
+                      ~/.claude/skills/review-all/references/phase-gate.md
+```
+
+- A file is listed → **3a**.
+- Nothing is listed (review-all is absent, or older than 0.14.0) → **3b**. Say `single-pass
+  fallback` in the verdict.
+- You are a subagent, so you cannot spawn agents → do the pass of **3b** yourself, with the same
+  brief, and say `single-pass fallback, by this agent` in the verdict.
+
+#### 3a. `/review-all gate --fix`
+
+1. **Check that the working tree holds what will be committed.** The review reads the index, which
+   is what the commit takes. The fixes are written to the working tree, and step 4 stages whole files.
+
+   ```sh
+   cd "$(git rev-parse --show-toplevel)"
+   git diff --cached --name-only -z "$BASELINE" |            # baseline 3: leave "$BASELINE" out
+     xargs -0 -r git --literal-pathspecs diff --name-only --
+   ```
+
+   Any file printed carries unstaged edits → FAIL and name it: stage the edits that belong to the
+   commit, stash the others. This is also what stops a second run after a FAIL, when the fixes of
+   the first one were left unstaged. A fix left unstaged in a file outside the delta is not stopped
+   here; the review reads the index, so it does not count that fix as made.
+
+   Then **record the index, and the unstaged edits of the other files**, so that the gate's own can
+   be told apart:
+
+   ```sh
+   cd "$(git rev-parse --show-toplevel)"
+   git diff --name-only -z | xargs -0 -r sha256sum > "$(git rev-parse --git-dir)/commit-gate-unstaged"
+   git diff --cached | sha256sum > "$(git rev-parse --git-dir)/commit-gate-staged"
+   date -u +%FT%TZ
+   ```
+
+2. **Run the `review-all` skill from this session** (`review-all:review-all` for the plugin) with
+   the arguments `gate --fix since <baseline sha> --staged`. With baseline 3 (staged diff only) they are
+   `gate --fix --staged`. Two things to carry into that run:
+   - its `brief` slot also states **what changed and why, and the invariant the change is meant to
+     hold**; where a boolean condition, a guard or a precedence chain changed, it asks for the
+     **truth table over every input dimension**, and for the cell that breaks;
+   - its Tests gate is recorded as `SKIP(pre-push hook)` — see *Rules*.
+
+   Typecheck and lint run on the working tree, unstaged edits of other files included. When the
+   list recorded in 1 is not empty, name those files in the verdict.
+
+   It applies every CRITICAL, IMPORTANT and DEBT finding, reviews the edited files, and stops
+   after at most two fix rounds. It never commits, stages or asks. Its last step ends the review,
+   not this gate: go on with 3.
+3. **Read the verdict file**, `<repo-root>/.claude/review-all/gate-verdict.json` unless
+   `gateVerdictFile` in the repository's `.claude/review-all.json` names another. It counts only
+   when `generated_at` is later than the time printed in 1 and `severityFloor` is `debt`. Anything
+   else is an older file, or an older review-all that ignored `--fix`: use 3b.
+4. **`pass: true`** → stage the gate's edits, or the commit would leave them behind:
+
+   ```sh
+   cd "$(git rev-parse --show-toplevel)"
+   git diff --cached | sha256sum | cmp - "$(git rev-parse --git-dir)/commit-gate-staged"
+   git diff --name-only -z | xargs -0 -r sha256sum |
+     diff "$(git rev-parse --git-dir)/commit-gate-unstaged" -     # '>' lines: edited since step 1
+   ```
+
+   - `cmp` prints a difference → something was staged while the gate ran, and nobody reviewed it: FAIL.
+   - A path on a `<` line, alone or with a `>` line, carried unstaged edits of its own before the
+     gate, and they changed → do not stage it; FAIL and name it.
+   - A path on a `>` line only, that is the file (or the `--path`) of a finding this run marked
+     `applied` → `git add` exactly those paths.
+   - Any other path on a `>` line was edited by something else while the gate ran (a formatter, a
+     lint command that rewrites, the user) → do not stage it; FAIL and name it.
+
+   Then run the check of 1 again: it must print nothing, or the commit does not hold the reviewed
+   code → FAIL. Fixes can land in a file of an earlier commit of the delta; name every file you
+   staged in the verdict. When the fixes undid the whole change, `git diff --cached --quiet`
+   succeeds: say that there is nothing left to commit.
+5. **`pass: false`** → FAIL, listing `blocking[]`: these are the findings the gate could not fix
+   (cross-file, a new file needed). `action: rerun` means that the review itself is incomplete:
+   FAIL, and run it again. The edits it did make stay in the tree, unstaged: whoever runs the gate
+   again first stages the ones they accept and restores the others. A finding the user decides to
+   leave as it is: record it as `phase-gate.md` says (*Accepting a finding*), then run the gate again.
+
+#### 3b. Fallback: one read-only pass
+
 Spawn **ONE** `general-purpose` agent with an explicit `model: opus` (the Refuter role, scoped
 to the diff; it reviews and runs no tests — those belong to the pre-push hook) —
-one pass, no verifier fan-out, no multi-axis spawn. That is what keeps this cheap enough to
-run on every commit.
+one pass, no verifier fan-out, no multi-axis spawn. It edits nothing.
 
 Give it:
 - If the **review-all** companion plugin is installed, its bugs persona plus shared rules:
@@ -81,9 +167,10 @@ Give it:
   class of bug this gate exists to catch.
 
 **FAIL on any CRITICAL or IMPORTANT finding.** DEBT / SUGGESTED / QUESTION are reported in the
-verdict but do not block — the caller decides.
+verdict but do not block — the caller decides. (3a also blocks on DEBT, because it can fix it.)
 
-Re-running after a fix is expected: the diff changed, so the marker is stale regardless.
+Re-running after a fix made by hand is expected: the diff changed, so the marker is stale
+regardless.
 
 ### 4. Project-specific gates
 
@@ -93,7 +180,7 @@ migration), run them now. A project skill of the same name overrides this one �
 
 ### 5. Verdict and marker
 
-On PASS, write both markers. Anchor them on the **repository root**, never on the current
+On PASS, write both markers, after the last `git add` of step 3a. Anchor them on the **repository root**, never on the current
 directory — the hook resolves the same root, and the two halves must land on the same
 directory or the gate blocks a commit it already passed:
 
@@ -119,13 +206,12 @@ baseline for the *next* run — write it only on PASS, so a blocked commit does 
 shrink the next delta.
 
 > `last-review` records the pre-commit `HEAD`, so the next run re-includes the commit you are
-> about to make. That is deliberate and cheap: it is one already-reviewed commit, and it keeps
-> the baseline correct without the gate needing to know the sha of a commit that does not exist
-> yet.
+> about to make. That is deliberate: it is one already-reviewed commit, and it keeps the baseline
+> correct without the gate needing to know the sha of a commit that does not exist yet.
 
 Return exactly one line:
 
-- `PASS — review: <clean | N low-tier noted> (delta <baseline-short>..HEAD, <N> files)`
+- `PASS — review: <clean | N fixed and staged: <files> | N low-tier noted> (delta <baseline-short>..HEAD, <N> files)`
 - `FAIL — review; <severity> <file:line> <one-line finding>; <what to fix>`
 
 Never PASS with the review skipped on a code delta. When in doubt, FAIL — a blocked commit is
@@ -139,7 +225,7 @@ project skill wins on name collision. Keep the split along this line:
 | Belongs here (generic) | Belongs in the project skill |
 |---|---|
 | Baseline resolution, delta assembly | Which pages/flows to exercise |
-| The single bounded review pass | Dev-server command, port, credentials |
+| The review of the delta, and staging its fixes | Dev-server command, port, credentials |
 | Marker files and their meaning | Framework-specific error signatures |
 | PASS/FAIL contract | Payload/response shape assertions |
 
@@ -177,9 +263,13 @@ ran, and this proves the run it depended on actually finished.
 
 ## Rules
 
-- Verify only — no commit, no amend, no source edit. Writing the two marker files is permitted.
-- One agent, one pass. If you want breadth, run the full review tool; this gate stays cheap so
-  that it actually gets run.
+- No commit, no amend, no push, and no source edit of your own: a finding `gate --fix` could not
+  fix goes back to the caller. Writing the two marker files and staging the gate's own edits is
+  permitted.
+- 3a costs a full review of the delta on every commit with code in it: six to ten agents, a
+  verifier per agent that found something, and a second, smaller review when something was fixed.
+  An unchanged delta resumes instead of re-running. `skipAgents` in the repository's
+  `.claude/review-all.json` drops axes that do not pay there.
 - Cite evidence: `file:line` and the failing input, never "looks wrong".
 - Run no test suite here: the review stays on commit, tests run in the pre-push hook. If the
   repository's pre-push hook runs no tests, say so in the verdict — never fall back to running

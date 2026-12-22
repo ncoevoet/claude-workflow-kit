@@ -66,10 +66,35 @@ grep -q 'last-review' "$SKILL" && grep -qiE 'since the last (recorded )?review' 
     && ok "delta is scoped to the last recorded review" \
     || fail "skill no longer scopes the delta to the last recorded review"
 
-# 5. A single bounded pass — if this becomes a fan-out it stops being cheap enough to run.
-grep -qiE 'ONE .*agent|one bounded|single .*pass' "$SKILL" \
-    && ok "review pass is documented as bounded" \
-    || fail "skill no longer bounds the review to one pass"
+# 5. The review is bounded either way: `gate --fix` ends after two fix rounds, the fallback is one agent.
+grep -qF 'at most two fix rounds' "$SKILL" && grep -qE 'Spawn \*\*ONE\*\*' "$SKILL" \
+    && ok "both review paths are documented as bounded" \
+    || fail "skill no longer bounds the review (two fix rounds, or one fallback agent)"
+
+# 5b. What the commit relies on when review-all fixes findings: the scope is the delta, the verdict
+#     read is this run's own, and the gate's edits end up in the commit it approves.
+in_files "gate --fix reviews the delta" 'gate --fix since <baseline sha> --staged' "$SKILL"
+in_files "gate --fix described to users" 'gate --fix' "$README"
+grep -qF '`generated_at` is later than' "$SKILL" && grep -qF '`severityFloor` is `debt`' "$SKILL" \
+    && ok "a stale or older verdict is not accepted" \
+    || fail "skill no longer checks that the verdict belongs to this run"
+in_files "gate edits are staged by path" '`git add` exactly those paths' "$SKILL"
+in_files "a narrowed baseline reviews the staged diff" '`gate --fix --staged`' "$SKILL"
+in_files "a blocked verdict fails the commit" '**`pass: false`** → FAIL' "$SKILL"
+in_files "an incomplete review fails the commit" 'FAIL, and run it again' "$SKILL"
+in_files "unstaged edits recorded before the gate" 'xargs -0 -r sha256sum > "$(git rev-parse --git-dir)/commit-gate-unstaged"' "$SKILL"
+in_files "the index is recorded before the gate" 'git diff --cached | sha256sum > "$(git rev-parse --git-dir)/commit-gate-staged"' "$SKILL"
+in_files "a file staged while the gate ran fails it" 'something was staged while the gate ran' "$SKILL"
+in_files "the user's own unstaged edits are not staged" 'A path on a `<` line' "$SKILL"
+in_files "edits the gate did not make are not staged" 'Any other path on a `>` line was edited by something else' "$SKILL"
+in_files "the reviewed tree is the committed one" 'git diff --cached --name-only -z "$BASELINE"' "$SKILL"
+in_files "that check runs again after staging" 'Then run the check of 1 again' "$SKILL"
+in_files "markers are written after the gate's edits are staged" 'after the last `git add` of step 3a' "$SKILL"
+# The three snippets that hash paths relative to the root start there, whatever the caller's directory.
+[ "$(sed -n '/^#### 3a/,/^#### 3b/p' "$SKILL" | grep -cF 'cd "$(git rev-parse --show-toplevel)"')" -eq 3 ] \
+    && ok "3a snippets run from the repository root" \
+    || fail "a 3a snippet no longer starts with cd to the repository root"
+in_files "fallback without review-all"   'single-pass fallback' "$SKILL"
 
 # 6. Blocking severities are stated.
 grep -qE 'CRITICAL' "$SKILL" && grep -qE 'IMPORTANT' "$SKILL" \

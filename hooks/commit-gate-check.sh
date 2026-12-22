@@ -18,9 +18,48 @@ cwd=$(jq -r '.cwd // empty' <<<"$input" 2>/dev/null)
 
 # Only real commits. Ignore --dry-run, and ignore commands that merely mention the words.
 case "$cmd" in
-    *"git commit"*|*"git "*" commit"*) ;;
+    *git*commit*) ;;
     *) exit 0 ;;
 esac
+
+# A heredoc body is data: a review finding or a commit message that says "git commit" (or
+# "--dry-run") is not one. Drop the bodies — unless something in the command could run them
+# (a shell, a script, an interpreter reading stdin), or a body never ends, which means this parse is wrong: then every line
+# still counts, because a wrong block is recoverable and a skipped gate is not.
+code=$(awk '
+    n > 0 {
+        line = $0
+        if (dash[1]) sub(/^\t+/, "", line)
+        if (line == word[1]) { for (i = 1; i < n; i++) { word[i] = word[i + 1]; dash[i] = dash[i + 1] } n-- }
+        next
+    }
+    {
+        print; rest = $0
+        while (match(rest, /<<-?[ \t]*["\047\\]?[A-Za-z0-9_.-]+/)) {
+            here = substr(rest, RSTART, RLENGTH); before = substr(rest, RSTART - 1, 1)
+            rest = substr(rest, RSTART + RLENGTH)
+            if (RSTART > 1 && before == "<") continue
+            n++; dash[n] = (here ~ /^<<-/)
+            sub(/^<<-?[ \t]*["\047\\]?/, "", here); word[n] = here
+        }
+    }
+    END { exit (n > 0) }' <<<"$cmd") || code=$cmd
+runs_text='(^|[[:space:];&|()])(([^[:space:]]*/)?(ba|z|da|k)?sh|"?[$][{]?SHELL[}]?"?|ssh|eval|source|[^[:space:]]+\.sh)([[:space:];&|()]|$)'
+reads_program='(python[0-9.]*|node|perl|ruby)([[:space:]]+-)?[[:space:]]*<<'
+if [[ "$code" =~ $runs_text || "$code" =~ $reads_program ]]; then code=$cmd; fi
+cmd=${code//$'\\\n'/ }
+
+# `git`, then only git's own options with their values (or a variable that may hold some), then
+# `commit`. With another verb in between, as in `git show abc; echo "the commit"`, it is no commit.
+tick='`'
+word='("([^"\\]|\\.)*"|'"'[^']*'"'|[$][(][^)]*[)]|[$][{][^}]*[}]|\\.|[^[:space:]"'"'"'\\])+'
+word="(${word}|${tick}[^${tick}]*${tick})"
+quoted='"[-$`]([^"\\]|\\.)*"|'"'-[^']*'"          # quoted, but still an option or a variable
+output="[\$][(][^)]*[)]|[\$][{][^}]*[}]|${tick}[^${tick}]*${tick}"
+option="[\"']?(-[Cc]|--(git-dir|work-tree|namespace|super-prefix|config-env|attr-source))[\"']?[[:space:]]+$word"
+option="$option|-$word|$quoted|$output|[\$$tick]$word"
+real_commit="(^|[^[:alnum:]_-])git([[:space:]]+($option))*[[:space:]]+commit"
+[[ "$cmd" =~ $real_commit ]] || exit 0
 case "$cmd" in *--dry-run*) exit 0 ;; esac
 
 # --- which repository will this commit actually run in? -------------------------------
@@ -70,6 +109,7 @@ while IFS= read -r seg; do
             # must never be read as a directory, so cut the segment at ` commit` first.
             # git itself only accepts `-C <path>` as two words, so that is all we match.
             rest=${seg%%[[:space:]]commit*}
+            rest=${rest//\"-C\"/-C}; rest=${rest//\'-C\'/-C}
             while :; do
                 after=${rest#*[[:space:]]-C[[:space:]]}
                 [ "$after" = "$rest" ] && break
@@ -152,7 +192,7 @@ fi
 marker="$gate_dir/last-pass"
 if [ ! -f "$marker" ]; then
     echo "Commit blocked — no commit-gate PASS recorded." >&2
-    echo "Run the commit-gate-guard skill: it reviews everything changed since the last review, then writes $marker." >&2
+    echo "Run the commit-gate-guard skill: it reviews everything changed since the last review, fixes what it can when review-all is installed, then writes $marker." >&2
     exit 2
 fi
 
