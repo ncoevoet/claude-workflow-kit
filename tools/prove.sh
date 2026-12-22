@@ -45,17 +45,14 @@ if [ "$have_check" -ne 1 ] || [ "$have_file" -ne 1 ] || [ "$have_find" -ne 1 ] |
     usage
 fi
 
-# --- state the INT/TERM trap needs to see, mirroring prove.cjs's emergencyRestore() ---
+# --- state the restore needs to see, also from the INT/TERM traps, mirroring prove.cjs's emergencyRestore() ---
 file_path=""
 backup=""
 mutated=0
 
-# Only reachable via `trap ... INT/TERM` below — shellcheck's static
-# reachability check cannot see that call.
-# shellcheck disable=SC2317
 emergency_restore() {
     if [ "$mutated" -eq 1 ] && [ -n "$backup" ] && [ -f "$backup" ]; then
-        cp -p -- "$backup" "$file_path" 2>/dev/null
+        cp -p -- "$backup" "$file_path"
         mutated=0
     fi
     if [ -n "$backup" ] && [ -f "$backup" ]; then
@@ -63,12 +60,8 @@ emergency_restore() {
     fi
 }
 
-# shellcheck disable=SC2317
-on_int()  { emergency_restore; exit 130; }
-# shellcheck disable=SC2317
-on_term() { emergency_restore; exit 143; }
-trap on_int INT
-trap on_term TERM
+trap 'emergency_restore; exit 130' INT
+trap 'emergency_restore; exit 143' TERM
 
 file_path=$(readlink -m "$file_arg" 2>/dev/null)
 if [ -z "$file_path" ] || [ ! -f "$file_path" ]; then
@@ -145,9 +138,7 @@ else
 fi
 
 # --- e. always restore ---
-cp -p -- "$backup" "$file_path"
-mutated=0
-rm -f -- "$backup"
+emergency_restore
 log "restored"
 
 restore_out=$(mktemp)
