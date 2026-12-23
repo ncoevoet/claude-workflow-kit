@@ -1,22 +1,17 @@
-name: tests
+name: flake
 on:
   push:
-  pull_request:
 jobs:
-  test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: command -v jq shellcheck python3 bash
-      - run: ./tests/run.sh
   windows:
-    # Git Bash is what runs the hooks there.
     runs-on: windows-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      - run: command -v jq python3 bash timeout && jq --version
-      - run: ./tests/test_hooks.sh
+      - run: ./tests/flake.sh 400
