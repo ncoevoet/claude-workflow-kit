@@ -39,7 +39,7 @@ case "$MAX_DEFER_MIN" in ''|*[!0-9]*) MAX_DEFER_MIN=20 ;; esac
 case "$MAX_TOKENS" in ''|*[!0-9]*) MAX_TOKENS=0 ;; esac
 
 # shellcheck source-path=SCRIPTDIR source=lib/paths.sh
-. "$(dirname "${BASH_SOURCE[0]}")/lib/paths.sh"
+. "${BASH_SOURCE[0]%/*}/lib/paths.sh"
 input=$(cat)
 trigger=$(jq -r '.trigger // empty' <<<"$input" 2>/dev/null)
 # Never block a human who typed /compact: the gate exists to stop the harness compacting
@@ -53,7 +53,7 @@ case "$session" in
     ''|*[!A-Za-z0-9_-]*) exit 0 ;;
 esac
 
-cwd=$(slashed "$(jq -r '.cwd // empty' <<<"$input" 2>/dev/null)")
+cwd=$(posix_path "$(jq -r '.cwd // empty' <<<"$input" 2>/dev/null)")
 transcript=$(jq -r '.transcript_path // empty' <<<"$input" 2>/dev/null)
 start="${cwd:-${CLAUDE_PROJECT_DIR:-}}"
 [ -n "$start" ] || exit 0
@@ -64,8 +64,8 @@ root=""
 d="$start"
 while :; do
     if [ -d "$d/.claude/.compact-gate" ]; then root="$d"; break; fi
-    d=$(parent "$d")
-    [ -n "$d" ] || break
+    is_root "$d" && break
+    d=$(dirname "$d")
 done
 # Not enabled here — stay out of the way.
 [ -n "$root" ] || exit 0

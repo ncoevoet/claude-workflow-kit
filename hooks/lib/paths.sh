@@ -1,25 +1,22 @@
 # shellcheck shell=bash
-# Sourced by the hooks: file paths as Windows writes them, next to the POSIX ones.
+# Sourced by the hooks. On Windows, Claude Code sends C:\dir and commands use C:/dir; Git Bash, which
+# runs the hooks, writes both as /c/dir. One form at the entry keeps every comparison and every walk
+# to the parent folders the same on all systems.
 
-# is_absolute <path>
-is_absolute() {
-    case "$1" in /*|[A-Za-z]:[/\\]*) return 0 ;; esac
-    return 1
-}
-
-# slashed <path> — a drive path with forward slashes, the only form the hooks compare; any other
-# path unchanged, since a backslash is a legal character in a POSIX file name.
-slashed() {
+# posix_path <path>: a Windows path the way Git Bash writes it, any other path unchanged. Empty when
+# it cannot be converted.
+posix_path() {
     case "$1" in
-        [A-Za-z]:\\*) printf '%s' "${1//\\//}" ;;
-        *)            printf '%s' "$1" ;;
+        [A-Za-z]:[/\\]*|\\\\*) cygpath -u "$1" 2>/dev/null ;;
+        *)                      printf '%s' "$1" ;;
     esac
 }
 
-# parent <path> — its directory; empty at the top, where `dirname` returns the same path again:
-# `/`, and `D:` or `D:/` on Windows.
-parent() {
-    local up
-    up=$(dirname "$1")
-    [ "$up" = "$1" ] || [ "$up" = . ] || printf '%s' "$up"
+# is_root <dir>: true where a walk to the parent folders ends. `dirname` stays at // for a Windows
+# network path and at . for a relative one, and never reaches / from there.
+is_root() {
+    case "$1" in
+        /|//|.) return 0 ;;
+    esac
+    return 1
 }

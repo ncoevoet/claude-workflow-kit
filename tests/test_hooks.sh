@@ -55,15 +55,17 @@ check_env() {
 }
 
 # check_no_jq <name> <expected-exit> <hook> <json> — as check, but runs the hook under a
-# minimal PATH (a mktemp -d dir holding symlinks to bash and cat only), so `command -v jq`
+# minimal PATH (a mktemp -d dir holding launchers of bash and cat only; a link to bash.exe does not start), so `command -v jq`
 # genuinely fails and the fail-open guard is exercised for real. Stripping PATH entirely (or
 # shadowing jq with an exported shell function) both measured wrong: an empty PATH also
 # removes cat, and `command -v` resolves a shadowed shell function, so the guard never fires.
 check_no_jq() {
-    local name="$1" want="$2" hook="$3" json="$4" got tmpbin
+    local name="$1" want="$2" hook="$3" json="$4" got tmpbin tool
     tmpbin=$(mktemp -d)
-    ln -s "$(command -v bash)" "$tmpbin/bash"
-    ln -s "$(command -v cat)" "$tmpbin/cat"
+    for tool in bash cat; do
+        printf '#!%s\nexec "%s" "$@"\n' "$(command -v bash)" "$(command -v "$tool")" > "$tmpbin/$tool"
+        chmod +x "$tmpbin/$tool"
+    done
     printf '%s' "$json" | env PATH="$tmpbin" "$HOOKS/$hook" >/dev/null 2>&1
     got=$?
     rm -rf "$tmpbin"
@@ -73,6 +75,53 @@ check_no_jq() {
         fail=$((fail + 1)); echo "  FAIL: $name (want exit $want, got $got)"
     fi
 }
+
+# drive <path>, backslash <path>: the two spellings Windows has for an existing path, C:/dir and C:\dir.
+# Elsewhere a stand-in for Git Bash's cygpath makes every drive the root folder, so both name the same path.
+if ! command -v cygpath >/dev/null 2>&1; then
+    stand_in=$(mktemp -d)
+    trap 'rm -rf "$stand_in"' EXIT
+    cat > "$stand_in/cygpath" <<'SH'
+#!/usr/bin/env bash
+case "$1" in
+    -m) printf 'D:%s\n' "$2" ;;
+    -u) p=${2//\\//}; printf '%s\n' "${p#[A-Za-z]:}" ;;
+esac
+SH
+    chmod +x "$stand_in/cygpath"
+    PATH="$stand_in:$PATH"
+fi
+drive() { cygpath -m "$1"; }
+backslash() { local p; p=$(drive "$1"); printf '%s' "${p//\//\\}"; }
+
+echo "== lib/paths.sh =="
+# same_path <name> <expected> <actual>
+same_path() {
+    if [ "$2" = "$3" ]; then
+        pass=$((pass + 1)); echo "  ok: $1"
+    else
+        fail=$((fail + 1)); echo "  FAIL: $1 (want '$2', got '$3')"
+    fi
+}
+# shellcheck source=../hooks/lib/paths.sh
+. "$HOOKS/lib/paths.sh"
+same_path "drive path converted"              "$HOOKS" "$(posix_path "$(drive "$HOOKS")")"
+same_path "backslash path converted"          "$HOOKS" "$(posix_path "$(backslash "$HOOKS")")"
+same_path "network path converted"            "//nas/photos" "$(posix_path '\\nas\photos')"
+same_path "posix path unchanged"              "/a b/c" "$(posix_path '/a b/c')"
+same_path "relative path unchanged"           "a:b/c" "$(posix_path 'a:b/c')"
+same_path "no cygpath -> empty"               "" "$(PATH='' posix_path 'C:/a')"
+
+# A walk to the parent folders ends for every spelling; `timeout` answers 124 when it does not.
+nowhere=$(mktemp -d)
+for hook in added-line-rules-check bash-guard commit-gate-check compact-gate-check compact-resume spec-gate-check subagent-guard; do
+    for from in "$(backslash "$nowhere")" 'Q:\none\such' '\\nas\none\such' 'none/such'; do
+        payload=$(jq -cn --arg cwd "$from" --arg f "$from/a.ts" '{tool_name:"Edit",tool_input:{file_path:$f,command:"git commit -m x"},cwd:$cwd,agent_id:"a",session_id:"s"}')
+        printf '%s' "$payload" | timeout 20 "$HOOKS/$hook.sh" >/dev/null 2>&1
+        [ $? -ne 124 ]; same_path "$hook ends from $from" 0 $?
+    done
+done
+rm -rf "$nowhere"
 
 echo "== agent-model-pin.sh =="
 check "spawn without model is blocked"        2 agent-model-pin.sh '{"tool_input":{"subagent_type":"general-purpose"}}'
@@ -388,21 +437,14 @@ check "missing cd target -> cwd (gated)"      2 commit-gate-check.sh "$(cg "$rep
 check "missing cd target -> cwd (non-gated)"  0 commit-gate-check.sh "$(cg "$plain" "cd $plain/nope && git commit -m x")"
 check "unexpanded variable -> cwd"            2 commit-gate-check.sh "$(cg "$repo"  "cd \$TARGET && git commit -m x")"
 
-# A Windows drive path is absolute. `D:` stands for the drive here: a directory below the hook's
-# own cwd, which only a path left as it is can reach.
-drives=$(mktemp -d)
-mkdir -p "$drives/D:"
-cp -r "$repo" "$drives/D:/gated"
-cp -r "$repo" "$drives/D:\\gated"
-drive_check() { # drive_check <name> <expected-exit> <json>
-    pushd "$drives" >/dev/null || exit 1
-    check "$1" "$2" commit-gate-check.sh "$3"
-    popd >/dev/null || exit 1
-}
-drive_check "cd to a drive path honoured"              2 "$(cg "$plain" "cd D:/gated && git commit -m x")"
-drive_check "git -C with a drive path honoured"        2 "$(cg "$plain" "git -C D:/gated commit -m x")"
-drive_check "quoted drive path with a backslash"       2 "$(cg "$plain" "cd 'D:\\\\gated' && git commit -m x")"
-drive_check "missing drive path -> cwd (non-gated)"    0 "$(cg "$plain" "cd D:/nope && git commit -m x")"
+# Windows spellings of the same folders, in the command and in the payload's cwd.
+json_backslash() { local p; p=$(backslash "$1"); printf '%s' "${p//\\/\\\\}"; } # cg escapes nothing
+check "cd to a drive path honoured"           2 commit-gate-check.sh "$(cg "$plain" "cd $(drive "$repo") && git commit -m x")"
+check "git -C with a drive path honoured"     2 commit-gate-check.sh "$(cg "$plain" "git -C $(drive "$repo") commit -m x")"
+check "quoted backslash path honoured"        2 commit-gate-check.sh "$(cg "$plain" "cd '$(json_backslash "$repo")' && git commit -m x")"
+check "missing drive path -> cwd (non-gated)" 0 commit-gate-check.sh "$(cg "$plain" "cd $(drive "$repo")/nope && git commit -m x")"
+check "backslash cwd is gated"                2 commit-gate-check.sh "$(cg "$(json_backslash "$repo")" "git commit -m x")"
+check "backslash cwd, non-gated"              0 commit-gate-check.sh "$(cg "$(json_backslash "$plain")" "git commit -m x")"
 
 # ~ is expanded, against a throwaway HOME so the real one is never touched.
 thome=$(mktemp -d)
@@ -439,7 +481,7 @@ check "unresolvable -C keeps the dir"         2 commit-gate-check.sh "$(cg "$pla
 check "-C after the subcommand is a ref"      2 commit-gate-check.sh "$(cg "$repo"  "git commit -C $plain -m x")"
 check "-C inside a message is not a flag"     0 commit-gate-check.sh "$(cg "$plain" "git commit -m 'reuse -C $repo here'")"
 
-rm -rf "$repo" "$repo2" "$plain" "$drives" "$thome" "$RUN_TRACKED_DIR"
+rm -rf "$repo" "$repo2" "$plain" "$thome" "$RUN_TRACKED_DIR"
 
 echo
 echo "== spec-gate-check.sh =="
@@ -576,6 +618,9 @@ check "plan, no spec, no waiver -> blocked"        2 spec-gate-check.sh "$(pm 'J
 check "plan, waiver -> allowed"                    0 spec-gate-check.sh "$(pm $'Intro\nSpec: none — one-line typo fix')"
 check "plan, bold/bullet waiver -> allowed"        0 spec-gate-check.sh "$(pm $'- **Spec:** none — trivial')"
 check "plan, absolute reviewed spec -> allowed"    0 spec-gate-check.sh "$(pm "Spec: \`$good\`")"
+check "plan, drive path of a reviewed spec -> allowed"   0 spec-gate-check.sh "$(pm "Spec: \`$(drive "$good")\`")"
+check "plan, backslash path of a reviewed spec -> allowed" 0 spec-gate-check.sh "$(pm "Spec: \`$(backslash "$good")\`")"
+check "plan, backslash path of an unreviewed spec -> blocked" 2 spec-gate-check.sh "$(pm "See $(backslash "$bad") for details")"
 check "plan, unreviewed spec -> blocked"           2 spec-gate-check.sh "$(pm "See $bad for details")"
 check "plan, missing spec path in opt-in -> blocked" 2 spec-gate-check.sh "$(pm "See $SPEC_DIR/nope.md")"
 check "plan, one valid + one unreviewed -> blocked" 2 spec-gate-check.sh "$(pm "$good and $bad")"

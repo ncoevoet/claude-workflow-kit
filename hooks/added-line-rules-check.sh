@@ -36,10 +36,10 @@ set -u
 command -v jq >/dev/null 2>&1 || exit 0
 command -v git >/dev/null 2>&1 || exit 0
 # shellcheck source-path=SCRIPTDIR source=lib/paths.sh
-. "$(dirname "${BASH_SOURCE[0]}")/lib/paths.sh"
+. "${BASH_SOURCE[0]%/*}/lib/paths.sh"
 input=$(cat)
 
-cwd=$(slashed "$(jq -r '.cwd // empty' <<<"$input" 2>/dev/null)")
+cwd=$(posix_path "$(jq -r '.cwd // empty' <<<"$input" 2>/dev/null)")
 [ -n "$cwd" ] || exit 0
 event=$(jq -r '.hook_event_name // empty' <<<"$input" 2>/dev/null)
 [ "$(jq -r '.stop_hook_active // false' <<<"$input" 2>/dev/null)" = "true" ] && exit 0
@@ -50,8 +50,8 @@ root=""; rules=""
 d="$cwd"
 while :; do
     if [ -f "$d/.claude/added-line-rules.txt" ]; then root="$d"; rules="$d/.claude/added-line-rules.txt"; break; fi
-    d=$(parent "$d")
-    [ -n "$d" ] || break
+    is_root "$d" && break
+    d=$(dirname "$d")
 done
 [ -n "$rules" ] || exit 0
 
