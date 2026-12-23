@@ -14,15 +14,17 @@
 #    never notifies, so it hangs the orchestrator just as badly as a foreground one.
 #    Best effort: also block a `pgrep -f '<pat>'` inside a wait loop when <pat>, read
 #    as an ERE, matches the loop's own command line (self-match — see incident below).
+# shellcheck source-path=SCRIPTDIR source=lib/paths.sh
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/paths.sh" || exit 1
 input=$(cat)
 cmd=$(jq -r '.tool_input.command // empty' <<<"$input" 2>/dev/null)
-cwd=$(jq -r '.cwd // empty' <<<"$input" 2>/dev/null)
+cwd=$(posix_path "$(jq -r '.cwd // empty' <<<"$input" 2>/dev/null)")
 [ -z "$cmd" ] && exit 0
 if [[ "$cmd" =~ ^cd[[:space:]]+([^\&\;\|]+)[[:space:]]*\&\& ]]; then
     target="${BASH_REMATCH[1]}"
     target="${target%\"}"; target="${target#\"}"; target="${target%\'}"; target="${target#\'}"
-    target="${target%% }"; target="${target%/}"
-    target="${target/#\~/$HOME}"
+    target="${target%% }"
+    target=$(posix_path "${target/#\~/$HOME}"); target="${target%/}"
     if [ "$target" = "$cwd" ] || [ "$target" = "." ]; then
         echo "BLOCKED: command starts with 'cd' into the current working directory — cwd persists between Bash calls; run the command directly." >&2
         exit 2
@@ -153,14 +155,15 @@ done
 #    outside a tree holding .codegraph/, is a .claude dir/path, or is a *.md/*.json/*.yml/
 #    *.yaml file or glob — docs and config are not what the symbol index answers.
 indexed_path() {
-    local d="$1"
+    local d
+    d=$(posix_path "$1")
     case "$d" in \~) d="$HOME" ;; \~/*) d="$HOME/${d#\~/}" ;; esac
     case "$d" in /*) ;; *) d="${cwd:-$PWD}/$d" ;; esac
     d=$(readlink -m "$d" 2>/dev/null) || return 1
     while [ -n "$d" ]; do
-        [ -d "$d/.codegraph" ] && return 0
-        [ "$d" = "/" ] && return 1
-        d=$(dirname "$d")
+        [ -d "${d%/}/.codegraph" ] && return 0
+        is_root "$d" && return 1
+        d=$(parent_dir "$d")
     done
     return 1
 }

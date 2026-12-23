@@ -11,9 +11,11 @@
 # The repository checked is the one the commit will RUN in (`cd /elsewhere && git commit`
 # and `git -C /elsewhere commit` are both honoured), not the session cwd — see the
 # resolution block below.
+# shellcheck source-path=SCRIPTDIR source=lib/paths.sh
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/paths.sh" || exit 1
 input=$(cat)
 cmd=$(jq -r '.tool_input.command // empty' <<<"$input" 2>/dev/null)
-cwd=$(jq -r '.cwd // empty' <<<"$input" 2>/dev/null)
+cwd=$(posix_path "$(jq -r '.cwd // empty' <<<"$input" 2>/dev/null)")
 [ -z "$cmd" ] && exit 0
 
 # Only real commits. Ignore --dry-run, and ignore commands that merely mention the words.
@@ -87,6 +89,7 @@ first_word() {
 # resolve_dir <base> <token> — the directory <token> selects, relative to <base>; empty
 # when it cannot be known without running a shell. Nothing here is expanded or executed.
 resolve_dir() {
+    set -- "$1" "$(posix_path "$2")"
     case "$2" in
         ''|-|--)                             return ;;   # needs $HOME / $OLDPWD state
         *'$'*|*'`'*|*'*'*|*'?'*|*'['*|*'{'*) return ;;   # needs the shell to expand
@@ -155,9 +158,9 @@ if [ -n "$root" ] && [ -d "$root/.claude/.commit-gate" ]; then
 else
     d="$cwd"
     for _ in 1 2 3 4 5 6; do
-        if [ -d "$d/.claude/.commit-gate" ]; then gate_dir="$d/.claude/.commit-gate"; break; fi
-        [ "$d" = "/" ] && break
-        d=$(dirname "$d")
+        if [ -d "${d%/}/.claude/.commit-gate" ]; then gate_dir="${d%/}/.claude/.commit-gate"; break; fi
+        is_root "$d" && break
+        d=$(parent_dir "$d")
     done
 fi
 # Not enabled in this repo — stay out of the way.

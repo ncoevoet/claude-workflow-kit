@@ -29,9 +29,12 @@ FREE_FILES=${WORKFLOW_SPEC_GATE_FREE_FILES:-2}
 WINDOW_MIN=${WORKFLOW_SPEC_GATE_WINDOW_MIN:-120}
 TTL_MIN=${WORKFLOW_SPEC_GATE_TTL_MIN:-480}
 
+# shellcheck source-path=SCRIPTDIR source=lib/paths.sh
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/paths.sh" || exit 1
+windows=$(command -v cygpath 2>/dev/null)
 input=$(cat)
-path=$(jq -r '.tool_input.file_path // .tool_input.notebook_path // empty' <<<"$input" 2>/dev/null)
-cwd=$(jq -r '.cwd // empty' <<<"$input" 2>/dev/null)
+path=$(posix_path "$(jq -r '.tool_input.file_path // .tool_input.notebook_path // empty' <<<"$input" 2>/dev/null)")
+cwd=$(posix_path "$(jq -r '.cwd // empty' <<<"$input" 2>/dev/null)")
 tool=$(jq -r '.tool_name // empty' <<<"$input" 2>/dev/null)
 
 # validate_spec <file>: sets `reason` (empty = the spec carries a real review). It never covers
@@ -64,12 +67,12 @@ collect_roots() {
     local d="$1"
     [ -n "$d" ] || return 0
     while :; do
-        if [ -d "$d/.claude/.spec-gate" ] && ! grep -qxF "$d" <<<"$roots"; then
+        if [ -d "${d%/}/.claude/.spec-gate" ] && ! grep -qxF "$d" <<<"$roots"; then
             roots="${roots:+$roots
 }$d"
         fi
-        [ "$d" = "/" ] && break
-        d=$(dirname "$d")
+        is_root "$d" && break
+        d=$(parent_dir "$d")
     done
 }
 
@@ -77,7 +80,7 @@ collect_roots() {
 if [ "$tool" = "ExitPlanMode" ]; then
     plan=$(jq -r '.tool_input.plan // empty' <<<"$input" 2>/dev/null)
     if [ -z "$plan" ]; then
-        pf=$(jq -r '.tool_input.planFilePath // empty' <<<"$input" 2>/dev/null)
+        pf=$(posix_path "$(jq -r '.tool_input.planFilePath // empty' <<<"$input" 2>/dev/null)")
         [ -n "$pf" ] && [ -f "$pf" ] && [ -r "$pf" ] && plan=$(cat "$pf" 2>/dev/null)
     fi
     start="${cwd:-${CLAUDE_PROJECT_DIR:-}}"
@@ -88,8 +91,13 @@ if [ "$tool" = "ExitPlanMode" ]; then
     # Paths with spaces are unsupported; markup characters and globs end a path.
     # `[ ] , : =` end a path too: markdown links, `Spec:/abs/x.md` and `x,.claude/...` glue them on.
     NC="[^][[:space:]\`'\"()<>*?,:=]"
-    mapfile -t named < <(grep -oE -e "${NC}*\\.claude/specs/${NC}+\\.md" \
-                                  -e "${NC}*\\.claude/plans/${NC}*-agent-${NC}*\\.md" <<<"$plan" | awk '!seen[$0]++')
+    # On Windows a drive letter keeps its colon, a backslash separates like a slash, and what follows
+    # the // of a web address is not a network path, which Windows looks for for seconds.
+    DRIVE=""; text="$plan"
+    if [ -n "$windows" ]; then DRIVE='(\b[A-Za-z]:/)?'; text="${plan//\\//}"; text=$(sed -E 's#\b(https?)://#\1:#gI' <<<"$text"); fi
+    mapfile -t named < <(grep -oE -e "$DRIVE${NC}*\\.claude/specs/${NC}+\\.md" \
+                                  -e "$DRIVE${NC}*\\.claude/plans/${NC}*-agent-${NC}*\\.md" <<<"$text" | awk '!seen[$0]++')
+    for i in "${!named[@]}"; do named[i]=$(posix_path "${named[i]}"); done
     # resolve <named path> -> the existing file it points at, or empty. A relative path is tried
     # against cwd, the git toplevel, then each opted-in root: plans quote repo-relative paths.
     resolve() {
@@ -150,7 +158,7 @@ if [ "$tool" = "ExitPlanMode" ]; then
             # Record the plan file as the Edit pointer only when it is the canonical
             # $HOME/.claude/plans/ file AND itself validates — the Edit path re-reads that file,
             # not the plan text approved here.
-            pf=$(jq -r '.tool_input.planFilePath // empty' <<<"$input" 2>/dev/null)
+            pf=$(posix_path "$(jq -r '.tool_input.planFilePath // empty' <<<"$input" 2>/dev/null)")
             [ -n "$pf" ] && pf=$(readlink -m "$pf" 2>/dev/null)
             case "$pf" in "$home"/.claude/plans/*.md) [ -f "$pf" ] || pf="" ;; *) pf="" ;; esac
             if [ -n "$pf" ]; then
@@ -216,16 +224,16 @@ gate_path() {
     # does not exist yet, which is the common case for Write.
     case "$path" in /*) ;; *) path="${cwd:-$PWD}/$path" ;; esac
     path=$(readlink -m "$path" 2>/dev/null) || return 0
-    start=$(dirname "$path")
+    start=$(parent_dir "$path")
 
     # Locate the directory that owns .claude/.spec-gate. Uncapped: unlike the commit gate we
     # start at a source file, which can sit many levels below the repo root.
     root=""
     d="$start"
     while :; do
-        if [ -d "$d/.claude/.spec-gate" ]; then root="$d"; break; fi
-        [ "$d" = "/" ] && break
-        d=$(dirname "$d")
+        if [ -d "${d%/}/.claude/.spec-gate" ]; then root="$d"; break; fi
+        is_root "$d" && break
+        d=$(parent_dir "$d")
     done
     # Not enabled here — stay out of the way.
     [ -n "$root" ] || return 0
@@ -259,11 +267,11 @@ gate_path() {
             cand=$(readlink -m "$cand" 2>/dev/null)
             case "$cand" in "$root"/*|"$home"/.claude/plans/*.md) ok=1 ;; esac
             if [ "$ok" = 0 ]; then
-                a=$(dirname "$root")
+                a=$(parent_dir "$root")
                 while :; do
-                    if [ -d "$a/.claude/.spec-gate" ]; then case "$cand" in "$a"/*) ok=1; break ;; esac; fi
-                    [ "$a" = "/" ] && break
-                    a=$(dirname "$a")
+                    if [ -d "${a%/}/.claude/.spec-gate" ]; then case "$cand" in "$a"/*) ok=1; break ;; esac; fi
+                    is_root "$a" && break
+                    a=$(parent_dir "$a")
                 done
             fi
             [ "$ok" = 1 ] && [ -f "$cand" ] && spec="$cand"
@@ -348,6 +356,7 @@ if [ "$tool" = "Bash" ]; then
     if grep -qE '(^|[[:space:];&|(])(python[0-9.]*|node|perl|ruby)([[:space:]]|$)' <<<"$shell"; then
         code="$cmd"
         while IFS= read -r s; do
+            s=$(posix_path "$s")
             case "$s" in /*) ;; *) s="${cwd:-$PWD}/$s" ;; esac
             [ -f "$s" ] && code="$code
 $(head -c 200000 "$s" 2>/dev/null)"
@@ -360,7 +369,12 @@ $(head -c 200000 "$s" 2>/dev/null)"
     [ -n "$targets" ] || exit 0
     while IFS=$'\t' read -r kind t; do
         [ -n "$t" ] || continue
-        case "$t" in \~/*) t="$HOME/${t#\~/}" ;; esac
+        # Code is full of doubled backslashes and slashes that are not paths, and Windows looks for a
+        # network path for seconds.
+        if [ -n "$windows" ] && [ "$kind" = I ]; then
+            case "$t" in \\\\*|//*) continue ;; esac
+        fi
+        case "$t" in \~/*) t="$HOME/${t#\~/}" ;; *) t=$(posix_path "$t") ;; esac
         case "$t" in /*) abs="$t" ;; *) abs="${cwd:-$PWD}/$t" ;; esac
         abs=$(readlink -m "$abs" 2>/dev/null) || continue
         [ -d "$abs" ] && continue

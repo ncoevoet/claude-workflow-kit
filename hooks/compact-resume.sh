@@ -14,10 +14,12 @@ MAX_CHARS=4000
 
 command -v jq >/dev/null 2>&1 || exit 0
 
+# shellcheck source-path=SCRIPTDIR source=lib/paths.sh
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/paths.sh" || exit 1
 input=$(cat)
 session=$(jq -r '.session_id // empty' <<<"$input" 2>/dev/null)
 source_kind=$(jq -r '.source // empty' <<<"$input" 2>/dev/null)
-cwd=$(jq -r '.cwd // empty' <<<"$input" 2>/dev/null)
+cwd=$(posix_path "$(jq -r '.cwd // empty' <<<"$input" 2>/dev/null)")
 
 # Same guard as the gate: the id is interpolated into a path.
 case "$session" in
@@ -31,9 +33,9 @@ start=$(readlink -m "$start" 2>/dev/null) || exit 0
 root=""
 d="$start"
 while :; do
-    if [ -d "$d/.claude/.compact-gate" ]; then root="$d"; break; fi
-    [ "$d" = "/" ] && break
-    d=$(dirname "$d")
+    if [ -d "${d%/}/.claude/.compact-gate" ]; then root="$d"; break; fi
+    is_root "$d" && break
+    d=$(parent_dir "$d")
 done
 [ -n "$root" ] || exit 0
 
