@@ -113,9 +113,10 @@ same_path "relative path unchanged"           "a:b/c" "$(posix_path 'a:b/c')"
 same_path "no cygpath -> empty"               "" "$(PATH='' posix_path 'C:/a')"
 
 # A walk to the parent folders ends for every spelling; `timeout` answers 124 when it does not.
+# The server of the network path exists: Windows looks for an unknown one for about 10 s per file test.
 nowhere=$(mktemp -d)
 for hook in added-line-rules-check bash-guard commit-gate-check compact-gate-check compact-resume spec-gate-check subagent-guard; do
-    for from in "$(backslash "$nowhere")" 'Q:\none\such' '\\nas\none\such' 'none/such'; do
+    for from in "$(backslash "$nowhere")" 'Q:\none\such' '\\localhost\none\such' 'none/such'; do
         payload=$(jq -cn --arg cwd "$from" --arg f "$from/a.ts" '{tool_name:"Edit",tool_input:{file_path:$f,command:"git commit -m x"},cwd:$cwd,agent_id:"a",session_id:"s"}')
         printf '%s' "$payload" | timeout 20 "$HOOKS/$hook.sh" >/dev/null 2>&1
         [ $? -ne 124 ]; same_path "$hook ends from $from" 0 $?
