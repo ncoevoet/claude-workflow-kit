@@ -89,12 +89,12 @@ first_word() {
 # resolve_dir <base> <token> — the directory <token> selects, relative to <base>; empty
 # when it cannot be known without running a shell. Nothing here is expanded or executed.
 resolve_dir() {
+    set -- "$1" "$(posix_path "$2")"
     case "$2" in
         ''|-|--)                             return ;;   # needs $HOME / $OLDPWD state
         *'$'*|*'`'*|*'*'*|*'?'*|*'['*|*'{'*) return ;;   # needs the shell to expand
         [~]|[~]/*)                           printf '%s' "$HOME${2#?}" ;;  # [~] = literal ~
         /*)                                  printf '%s' "$2" ;;
-        [A-Za-z]:[/\\]*)                     posix_path "$2" ;;
         *) if [ -n "$1" ]; then printf '%s' "$1/$2"; fi ;;   # relative to the base
     esac
 }
@@ -158,9 +158,9 @@ if [ -n "$root" ] && [ -d "$root/.claude/.commit-gate" ]; then
 else
     d="$cwd"
     for _ in 1 2 3 4 5 6; do
-        if [ -d "$d/.claude/.commit-gate" ]; then gate_dir="$d/.claude/.commit-gate"; break; fi
+        if [ -d "${d%/}/.claude/.commit-gate" ]; then gate_dir="${d%/}/.claude/.commit-gate"; break; fi
         is_root "$d" && break
-        d=$(dirname "$d")
+        d=$(parent_dir "$d")
     done
 fi
 # Not enabled in this repo — stay out of the way.

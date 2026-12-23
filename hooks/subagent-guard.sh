@@ -58,9 +58,9 @@ case "$tool" in
         deny=""
         d="$cwd"
         while :; do
-            if [ -f "$d/.claude/subagent-deny.txt" ]; then deny="$d/.claude/subagent-deny.txt"; break; fi
+            if [ -f "${d%/}/.claude/subagent-deny.txt" ]; then deny="${d%/}/.claude/subagent-deny.txt"; break; fi
             is_root "$d" && break
-            d=$(dirname "$d")
+            d=$(parent_dir "$d")
         done
         if [ -n "$deny" ]; then
             while IFS= read -r pat; do

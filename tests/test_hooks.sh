@@ -13,13 +13,13 @@ pass=0; fail=0
 
 # check <name> <expected-exit> <hook> <json>
 check() {
-    local name="$1" want="$2" hook="$3" json="$4" got
-    printf '%s' "$json" | "$HOOKS/$hook" >/dev/null 2>&1
+    local name="$1" want="$2" hook="$3" json="$4" got err
+    err=$(printf '%s' "$json" | "$HOOKS/$hook" 2>&1 >/dev/null)
     got=$?
     if [ "$got" = "$want" ]; then
         pass=$((pass + 1)); echo "  ok: $name"
     else
-        fail=$((fail + 1)); echo "  FAIL: $name (want exit $want, got $got)"
+        fail=$((fail + 1)); echo "  FAIL: $name (want exit $want, got $got) ${err:0:400}"
     fi
 }
 
@@ -110,7 +110,11 @@ same_path "backslash path converted"          "$HOOKS" "$(posix_path "$(backslas
 same_path "network path converted"            "//nas/photos" "$(posix_path '\\nas\photos')"
 same_path "posix path unchanged"              "/a b/c" "$(posix_path '/a b/c')"
 same_path "relative path unchanged"           "a:b/c" "$(posix_path 'a:b/c')"
-same_path "no cygpath -> empty"               "" "$(PATH='' posix_path 'C:/a')"
+same_path "no cygpath -> unchanged"           'C:/a' "$(PATH='' posix_path 'C:/a')"
+for pair in '/a/b /a' '/a /' '/ /' '//nas/photos //nas' '//nas /' 'a/b a' 'a .'; do
+    same_path "parent of ${pair% *}" "${pair#* }" "$(parent_dir "${pair% *}")"
+done
+same_path "cygpath fails -> empty"            "" "$(cygpath() { return 1; }; posix_path 'C:/a')"
 
 # A walk to the parent folders ends for every spelling; `timeout` answers 124 when it does not.
 # The server of the network path exists: Windows looks for an unknown one for about 10 s per file test.
@@ -130,6 +134,12 @@ for hook in $hooks_with_paths; do
         same_path "$hook ends from $from" "" "$([ "$got" = 124 ] && echo endless)"
     done
 done
+
+# At the top folder "$d/name" is //name, a network path on Windows, found there now and then though it does not exist.
+walked=$(grep -ohE '(\[ -[def] |=)"\$\{?[ad](%/)?\}?/\.(claude|codegraph)' "$HOOKS"/*.sh)
+same_path "every folder walk names //name nowhere" "" "$(grep -v '%/}/' <<<"$walked")"
+same_path "every folder walk uses parent_dir" 9 "$(cat "$HOOKS"/*.sh | grep -cE '^ *[ad]=\$\(parent_dir "\$[ad]"\)$')"
+same_path "folder walks found" 12 "$(grep -c '%/}/' <<<"$walked")"
 
 # The shared file is found from the hook's own folder and through a link; a hook copied without it says so and ends.
 alone=$(mktemp -d)
@@ -594,6 +604,11 @@ check "bash: network path in code is not looked up" 0 spec-gate-check.sh "$(bs "
 check "bash: sed -i.bak -> blocked"             2 spec-gate-check.sh "$(bs "sed -i.bak 's/a/b/' $deep/t.ts")"
 check "bash: perl -pi -> blocked"               2 spec-gate-check.sh "$(bs "perl -pi -e 's/a/b/' $deep/t.ts")"
 check "bash: redirect to new file -> blocked"   2 spec-gate-check.sh "$(bs "echo x > $deep/new.ts")"
+# Without cygpath \\name and C:\name are ordinary file names, gated like any other.
+if [ -n "${stand_in:-}" ]; then
+    PATH="${PATH#"$stand_in:"}" check "bash: redirect to \\\\name without cygpath -> blocked" 2 spec-gate-check.sh "$(bs 'echo x > \\\\new.ts')"
+    PATH="${PATH#"$stand_in:"}" check "bash: redirect to C:\\name without cygpath -> blocked" 2 spec-gate-check.sh "$(bs 'echo x > C:\\new.ts')"
+fi
 check "bash: 2>&1 and /tmp redirect -> allowed" 0 spec-gate-check.sh "$(bs "ls $deep 2>&1 > /tmp/wk-sg-test.log")"
 check "bash: tee -a -> blocked"                 2 spec-gate-check.sh "$(bs "echo x | tee -a $deep/t.ts")"
 check "bash: redirect to .md -> allowed"        0 spec-gate-check.sh "$(bs "echo x > $sg/NOTES.md")"
@@ -645,6 +660,9 @@ check "plan, bold/bullet waiver -> allowed"        0 spec-gate-check.sh "$(pm $'
 check "plan, absolute reviewed spec -> allowed"    0 spec-gate-check.sh "$(pm "Spec: \`$good\`")"
 check "plan, drive path of a reviewed spec -> allowed"   0 spec-gate-check.sh "$(pm "Spec: \`$(drive "$good")\`")"
 check "plan, backslash path of a reviewed spec -> allowed" 0 spec-gate-check.sh "$(pm "Spec: \`$(backslash "$good")\`")"
+doubled=$(drive "$good"); doubled="${doubled/:\//://}"
+check "plan, drive path with a doubled slash -> allowed" 0 spec-gate-check.sh "$(pm "Spec: \`$doubled\`")"
+check "plan, web address with a missing spec -> blocked" 2 spec-gate-check.sh "$(pm "Spec: $good, from https://nohost.invalid/.claude/specs/gone.md")"
 check "plan, letter and colon glued to a relative spec -> allowed" 0 spec-gate-check.sh "$(pm 'Spec:s:.claude/specs/good.md')"
 check "plan, backslash path of an unreviewed spec -> blocked" 2 spec-gate-check.sh "$(pm "See $(backslash "$bad") for details")"
 check "plan, unreviewed spec -> blocked"           2 spec-gate-check.sh "$(pm "See $bad for details")"

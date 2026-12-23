@@ -67,12 +67,12 @@ collect_roots() {
     local d="$1"
     [ -n "$d" ] || return 0
     while :; do
-        if [ -d "$d/.claude/.spec-gate" ] && ! grep -qxF "$d" <<<"$roots"; then
+        if [ -d "${d%/}/.claude/.spec-gate" ] && ! grep -qxF "$d" <<<"$roots"; then
             roots="${roots:+$roots
 }$d"
         fi
         is_root "$d" && break
-        d=$(dirname "$d")
+        d=$(parent_dir "$d")
     done
 }
 
@@ -91,9 +91,10 @@ if [ "$tool" = "ExitPlanMode" ]; then
     # Paths with spaces are unsupported; markup characters and globs end a path.
     # `[ ] , : =` end a path too: markdown links, `Spec:/abs/x.md` and `x,.claude/...` glue them on.
     NC="[^][[:space:]\`'\"()<>*?,:=]"
-    # On Windows a drive letter keeps its colon, and a backslash separates like a slash.
+    # On Windows a drive letter keeps its colon, a backslash separates like a slash, and what follows
+    # the // of a web address is not a network path, which Windows looks for for seconds.
     DRIVE=""; text="$plan"
-    if [ -n "$windows" ]; then DRIVE='(\b[A-Za-z]:/)?'; text="${plan//\\//}"; fi
+    if [ -n "$windows" ]; then DRIVE='(\b[A-Za-z]:/)?'; text="${plan//\\//}"; text=$(sed -E 's#\b(https?)://#\1:#gI' <<<"$text"); fi
     mapfile -t named < <(grep -oE -e "$DRIVE${NC}*\\.claude/specs/${NC}+\\.md" \
                                   -e "$DRIVE${NC}*\\.claude/plans/${NC}*-agent-${NC}*\\.md" <<<"$text" | awk '!seen[$0]++')
     for i in "${!named[@]}"; do named[i]=$(posix_path "${named[i]}"); done
@@ -223,16 +224,16 @@ gate_path() {
     # does not exist yet, which is the common case for Write.
     case "$path" in /*) ;; *) path="${cwd:-$PWD}/$path" ;; esac
     path=$(readlink -m "$path" 2>/dev/null) || return 0
-    start=$(dirname "$path")
+    start=$(parent_dir "$path")
 
     # Locate the directory that owns .claude/.spec-gate. Uncapped: unlike the commit gate we
     # start at a source file, which can sit many levels below the repo root.
     root=""
     d="$start"
     while :; do
-        if [ -d "$d/.claude/.spec-gate" ]; then root="$d"; break; fi
+        if [ -d "${d%/}/.claude/.spec-gate" ]; then root="$d"; break; fi
         is_root "$d" && break
-        d=$(dirname "$d")
+        d=$(parent_dir "$d")
     done
     # Not enabled here — stay out of the way.
     [ -n "$root" ] || return 0
@@ -266,11 +267,11 @@ gate_path() {
             cand=$(readlink -m "$cand" 2>/dev/null)
             case "$cand" in "$root"/*|"$home"/.claude/plans/*.md) ok=1 ;; esac
             if [ "$ok" = 0 ]; then
-                a=$(dirname "$root")
+                a=$(parent_dir "$root")
                 while :; do
-                    if [ -d "$a/.claude/.spec-gate" ]; then case "$cand" in "$a"/*) ok=1; break ;; esac; fi
+                    if [ -d "${a%/}/.claude/.spec-gate" ]; then case "$cand" in "$a"/*) ok=1; break ;; esac; fi
                     is_root "$a" && break
-                    a=$(dirname "$a")
+                    a=$(parent_dir "$a")
                 done
             fi
             [ "$ok" = 1 ] && [ -f "$cand" ] && spec="$cand"
@@ -370,7 +371,9 @@ $(head -c 200000 "$s" 2>/dev/null)"
         [ -n "$t" ] || continue
         # Code is full of doubled backslashes and slashes that are not paths, and Windows looks for a
         # network path for seconds.
-        [[ -n "$windows" && "$kind" = I && "$t" == @(\\\\|//)* ]] && continue
+        if [ -n "$windows" ] && [ "$kind" = I ]; then
+            case "$t" in \\\\*|//*) continue ;; esac
+        fi
         case "$t" in \~/*) t="$HOME/${t#\~/}" ;; *) t=$(posix_path "$t") ;; esac
         case "$t" in /*) abs="$t" ;; *) abs="${cwd:-$PWD}/$t" ;; esac
         abs=$(readlink -m "$abs" 2>/dev/null) || continue

@@ -33,9 +33,9 @@ start=$(readlink -m "$start" 2>/dev/null) || exit 0
 root=""
 d="$start"
 while :; do
-    if [ -d "$d/.claude/.compact-gate" ]; then root="$d"; break; fi
+    if [ -d "${d%/}/.claude/.compact-gate" ]; then root="$d"; break; fi
     is_root "$d" && break
-    d=$(dirname "$d")
+    d=$(parent_dir "$d")
 done
 [ -n "$root" ] || exit 0
 

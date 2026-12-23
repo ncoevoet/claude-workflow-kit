@@ -49,9 +49,9 @@ event=$(jq -r '.hook_event_name // empty' <<<"$input" 2>/dev/null)
 root=""; rules=""
 d="$cwd"
 while :; do
-    if [ -f "$d/.claude/added-line-rules.txt" ]; then root="$d"; rules="$d/.claude/added-line-rules.txt"; break; fi
+    if [ -f "${d%/}/.claude/added-line-rules.txt" ]; then root="$d"; rules="${d%/}/.claude/added-line-rules.txt"; break; fi
     is_root "$d" && break
-    d=$(dirname "$d")
+    d=$(parent_dir "$d")
 done
 [ -n "$rules" ] || exit 0
 

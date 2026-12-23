@@ -161,9 +161,9 @@ indexed_path() {
     case "$d" in /*) ;; *) d="${cwd:-$PWD}/$d" ;; esac
     d=$(readlink -m "$d" 2>/dev/null) || return 1
     while [ -n "$d" ]; do
-        [ -d "$d/.codegraph" ] && return 0
+        [ -d "${d%/}/.codegraph" ] && return 0
         is_root "$d" && return 1
-        d=$(dirname "$d")
+        d=$(parent_dir "$d")
     done
     return 1
 }
