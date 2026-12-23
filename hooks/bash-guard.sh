@@ -15,7 +15,7 @@
 #    Best effort: also block a `pgrep -f '<pat>'` inside a wait loop when <pat>, read
 #    as an ERE, matches the loop's own command line (self-match — see incident below).
 # shellcheck source-path=SCRIPTDIR source=lib/paths.sh
-. "${BASH_SOURCE[0]%/*}/lib/paths.sh"
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/paths.sh" || exit 1
 input=$(cat)
 cmd=$(jq -r '.tool_input.command // empty' <<<"$input" 2>/dev/null)
 cwd=$(posix_path "$(jq -r '.cwd // empty' <<<"$input" 2>/dev/null)")
@@ -23,8 +23,8 @@ cwd=$(posix_path "$(jq -r '.cwd // empty' <<<"$input" 2>/dev/null)")
 if [[ "$cmd" =~ ^cd[[:space:]]+([^\&\;\|]+)[[:space:]]*\&\& ]]; then
     target="${BASH_REMATCH[1]}"
     target="${target%\"}"; target="${target#\"}"; target="${target%\'}"; target="${target#\'}"
-    target="${target%% }"; target="${target%/}"
-    target="${target/#\~/$HOME}"
+    target="${target%% }"
+    target=$(posix_path "${target/#\~/$HOME}"); target="${target%/}"
     if [ "$target" = "$cwd" ] || [ "$target" = "." ]; then
         echo "BLOCKED: command starts with 'cd' into the current working directory — cwd persists between Bash calls; run the command directly." >&2
         exit 2

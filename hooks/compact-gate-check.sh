@@ -39,7 +39,7 @@ case "$MAX_DEFER_MIN" in ''|*[!0-9]*) MAX_DEFER_MIN=20 ;; esac
 case "$MAX_TOKENS" in ''|*[!0-9]*) MAX_TOKENS=0 ;; esac
 
 # shellcheck source-path=SCRIPTDIR source=lib/paths.sh
-. "${BASH_SOURCE[0]%/*}/lib/paths.sh"
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/paths.sh" || exit 1
 input=$(cat)
 trigger=$(jq -r '.trigger // empty' <<<"$input" 2>/dev/null)
 # Never block a human who typed /compact: the gate exists to stop the harness compacting

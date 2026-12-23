@@ -114,15 +114,37 @@ same_path "no cygpath -> empty"               "" "$(PATH='' posix_path 'C:/a')"
 
 # A walk to the parent folders ends for every spelling; `timeout` answers 124 when it does not.
 # The server of the network path exists: Windows looks for an unknown one for about 10 s per file test.
+# One payload for all hooks: each field is what one of them asks for before its walk starts.
 nowhere=$(mktemp -d)
-for hook in added-line-rules-check bash-guard commit-gate-check compact-gate-check compact-resume spec-gate-check subagent-guard; do
+walk() { # walk <hook file> <cwd>
+    local tool=Bash
+    case "$1" in *spec-gate-check.sh) tool=Edit ;; esac
+    jq -cn --arg tool "$tool" --arg cwd "$2" --arg f "$2/a.ts" '{tool_name:$tool,tool_input:{file_path:$f,command:"git commit -m x; grep -rn someSymbol src"},cwd:$cwd,agent_id:"",session_id:"s",trigger:"auto",source:"startup"}' \
+        | if [[ "$1" == *subagent-guard.sh ]]; then jq -c '.agent_id = "a" | .tool_input.command = "ls"'; else cat; fi \
+        | timeout 20 bash "$1" 2>&1
+}
+hooks_with_paths="added-line-rules-check bash-guard commit-gate-check compact-gate-check compact-resume spec-gate-check subagent-guard"
+for hook in $hooks_with_paths; do
     for from in "$(backslash "$nowhere")" 'Q:\none\such' '\\localhost\none\such' 'none/such'; do
-        payload=$(jq -cn --arg cwd "$from" --arg f "$from/a.ts" '{tool_name:"Edit",tool_input:{file_path:$f,command:"git commit -m x"},cwd:$cwd,agent_id:"a",session_id:"s"}')
-        printf '%s' "$payload" | timeout 20 "$HOOKS/$hook.sh" >/dev/null 2>&1
-        [ $? -ne 124 ]; same_path "$hook ends from $from" 0 $?
+        walk "$HOOKS/$hook.sh" "$from" >/dev/null; got=$?
+        same_path "$hook ends from $from" "" "$([ "$got" = 124 ] && echo endless)"
     done
 done
-rm -rf "$nowhere"
+
+# The shared file is found from the hook's own folder and through a link; a hook copied without it says so and ends.
+alone=$(mktemp -d)
+for hook in $hooks_with_paths; do
+    same_path "$hook started from its folder" "" "$(cd "$HOOKS" && walk "$hook.sh" "$nowhere")"
+    if ln -s "$HOOKS/$hook.sh" "$alone/link.sh" 2>/dev/null && [ -L "$alone/link.sh" ]; then
+        same_path "$hook started through a link" "" "$(walk "$alone/link.sh" "$nowhere")"
+    fi
+    rm -f "$alone/link.sh"
+    cp "$HOOKS/$hook.sh" "$alone/"
+    out=$(walk "$alone/$hook.sh" "$nowhere"); got=$?
+    same_path "$hook copied alone ends with 1" 1 "$got"
+    grep -qF lib/paths.sh <<<"$out"; same_path "$hook copied alone names the missing file" 0 $?
+done
+rm -rf "$nowhere" "$alone"
 
 echo "== agent-model-pin.sh =="
 check "spawn without model is blocked"        2 agent-model-pin.sh '{"tool_input":{"subagent_type":"general-purpose"}}'
@@ -180,6 +202,7 @@ G="grep"
 symbol_grep="$G -rn 'MySym""bol' ."
 literal_grep="$G -rn 'two words' ."
 check "cd into cwd is blocked"                2 bash-guard.sh "{\"tool_input\":{\"command\":\"cd $tmp_plain && ls\"},\"cwd\":\"$tmp_plain\"}"
+check "cd into cwd, drive path, is blocked"   2 bash-guard.sh "{\"tool_input\":{\"command\":\"cd $(drive "$tmp_plain") && ls\"},\"cwd\":\"$tmp_plain\"}"
 check "cd elsewhere is allowed"               0 bash-guard.sh "{\"tool_input\":{\"command\":\"cd /tmp && ls\"},\"cwd\":\"$tmp_plain\"}"
 check "plain command is allowed"              0 bash-guard.sh "{\"tool_input\":{\"command\":\"ls -la\"},\"cwd\":\"$tmp_plain\"}"
 check "symbol grep blocked when indexed"      2 bash-guard.sh "{\"tool_input\":{\"command\":\"$symbol_grep\"},\"cwd\":\"$tmp_cg\"}"
@@ -567,6 +590,7 @@ check "bash: sed -i on source -> blocked"       2 spec-gate-check.sh "$(bs "sed 
 check "bash: sed without -i -> allowed"         0 spec-gate-check.sh "$(bs "sed -n 1p $deep/t.ts")"
 touch "$deep/list-item.ts"
 check "bash: '-i' inside a file name -> allowed" 0 spec-gate-check.sh "$(bs "sed -n 1p $deep/list-item.ts")"
+check "bash: network path in code is not looked up" 0 spec-gate-check.sh "$(bs "python3 -c \"re.write(r'\\\\${deep//\//\\}\\t.ts')\"")"
 check "bash: sed -i.bak -> blocked"             2 spec-gate-check.sh "$(bs "sed -i.bak 's/a/b/' $deep/t.ts")"
 check "bash: perl -pi -> blocked"               2 spec-gate-check.sh "$(bs "perl -pi -e 's/a/b/' $deep/t.ts")"
 check "bash: redirect to new file -> blocked"   2 spec-gate-check.sh "$(bs "echo x > $deep/new.ts")"
@@ -621,6 +645,7 @@ check "plan, bold/bullet waiver -> allowed"        0 spec-gate-check.sh "$(pm $'
 check "plan, absolute reviewed spec -> allowed"    0 spec-gate-check.sh "$(pm "Spec: \`$good\`")"
 check "plan, drive path of a reviewed spec -> allowed"   0 spec-gate-check.sh "$(pm "Spec: \`$(drive "$good")\`")"
 check "plan, backslash path of a reviewed spec -> allowed" 0 spec-gate-check.sh "$(pm "Spec: \`$(backslash "$good")\`")"
+check "plan, letter and colon glued to a relative spec -> allowed" 0 spec-gate-check.sh "$(pm 'Spec:s:.claude/specs/good.md')"
 check "plan, backslash path of an unreviewed spec -> blocked" 2 spec-gate-check.sh "$(pm "See $(backslash "$bad") for details")"
 check "plan, unreviewed spec -> blocked"           2 spec-gate-check.sh "$(pm "See $bad for details")"
 check "plan, missing spec path in opt-in -> blocked" 2 spec-gate-check.sh "$(pm "See $SPEC_DIR/nope.md")"

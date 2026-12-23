@@ -12,7 +12,7 @@
 # and `git -C /elsewhere commit` are both honoured), not the session cwd — see the
 # resolution block below.
 # shellcheck source-path=SCRIPTDIR source=lib/paths.sh
-. "${BASH_SOURCE[0]%/*}/lib/paths.sh"
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/paths.sh" || exit 1
 input=$(cat)
 cmd=$(jq -r '.tool_input.command // empty' <<<"$input" 2>/dev/null)
 cwd=$(posix_path "$(jq -r '.cwd // empty' <<<"$input" 2>/dev/null)")

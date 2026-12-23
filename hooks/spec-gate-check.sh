@@ -30,7 +30,8 @@ WINDOW_MIN=${WORKFLOW_SPEC_GATE_WINDOW_MIN:-120}
 TTL_MIN=${WORKFLOW_SPEC_GATE_TTL_MIN:-480}
 
 # shellcheck source-path=SCRIPTDIR source=lib/paths.sh
-. "${BASH_SOURCE[0]%/*}/lib/paths.sh"
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/paths.sh" || exit 1
+windows=$(command -v cygpath 2>/dev/null)
 input=$(cat)
 path=$(posix_path "$(jq -r '.tool_input.file_path // .tool_input.notebook_path // empty' <<<"$input" 2>/dev/null)")
 cwd=$(posix_path "$(jq -r '.cwd // empty' <<<"$input" 2>/dev/null)")
@@ -90,10 +91,11 @@ if [ "$tool" = "ExitPlanMode" ]; then
     # Paths with spaces are unsupported; markup characters and globs end a path.
     # `[ ] , : =` end a path too: markdown links, `Spec:/abs/x.md` and `x,.claude/...` glue them on.
     NC="[^][[:space:]\`'\"()<>*?,:=]"
-    # A drive letter keeps its colon, and a backslash separates like a slash.
-    DRIVE='(\b[A-Za-z]:)?'
+    # On Windows a drive letter keeps its colon, and a backslash separates like a slash.
+    DRIVE=""; text="$plan"
+    if [ -n "$windows" ]; then DRIVE='(\b[A-Za-z]:/)?'; text="${plan//\\//}"; fi
     mapfile -t named < <(grep -oE -e "$DRIVE${NC}*\\.claude/specs/${NC}+\\.md" \
-                                  -e "$DRIVE${NC}*\\.claude/plans/${NC}*-agent-${NC}*\\.md" <<<"${plan//\\//}" | awk '!seen[$0]++')
+                                  -e "$DRIVE${NC}*\\.claude/plans/${NC}*-agent-${NC}*\\.md" <<<"$text" | awk '!seen[$0]++')
     for i in "${!named[@]}"; do named[i]=$(posix_path "${named[i]}"); done
     # resolve <named path> -> the existing file it points at, or empty. A relative path is tried
     # against cwd, the git toplevel, then each opted-in root: plans quote repo-relative paths.
@@ -366,6 +368,9 @@ $(head -c 200000 "$s" 2>/dev/null)"
     [ -n "$targets" ] || exit 0
     while IFS=$'\t' read -r kind t; do
         [ -n "$t" ] || continue
+        # Code is full of doubled backslashes and slashes that are not paths, and Windows looks for a
+        # network path for seconds.
+        [[ -n "$windows" && "$kind" = I && "$t" == @(\\\\|//)* ]] && continue
         case "$t" in \~/*) t="$HOME/${t#\~/}" ;; *) t=$(posix_path "$t") ;; esac
         case "$t" in /*) abs="$t" ;; *) abs="${cwd:-$PWD}/$t" ;; esac
         abs=$(readlink -m "$abs" 2>/dev/null) || continue

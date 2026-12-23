@@ -15,7 +15,7 @@ MAX_CHARS=4000
 command -v jq >/dev/null 2>&1 || exit 0
 
 # shellcheck source-path=SCRIPTDIR source=lib/paths.sh
-. "${BASH_SOURCE[0]%/*}/lib/paths.sh"
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/paths.sh" || exit 1
 input=$(cat)
 session=$(jq -r '.session_id // empty' <<<"$input" 2>/dev/null)
 source_kind=$(jq -r '.source // empty' <<<"$input" 2>/dev/null)
