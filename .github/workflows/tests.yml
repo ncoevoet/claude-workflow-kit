@@ -9,3 +9,14 @@ jobs:
       - uses: actions/checkout@v4
       - run: command -v jq shellcheck python3 bash
       - run: ./tests/run.sh
+  windows:
+    # Git Bash is what runs the hooks there.
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - run: command -v jq python3 bash timeout && jq --version
+      - run: ./tests/test_hooks.sh

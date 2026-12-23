@@ -14,9 +14,11 @@
 #    never notifies, so it hangs the orchestrator just as badly as a foreground one.
 #    Best effort: also block a `pgrep -f '<pat>'` inside a wait loop when <pat>, read
 #    as an ERE, matches the loop's own command line (self-match — see incident below).
+# shellcheck source-path=SCRIPTDIR source=lib/paths.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/paths.sh"
 input=$(cat)
 cmd=$(jq -r '.tool_input.command // empty' <<<"$input" 2>/dev/null)
-cwd=$(jq -r '.cwd // empty' <<<"$input" 2>/dev/null)
+cwd=$(slashed "$(jq -r '.cwd // empty' <<<"$input" 2>/dev/null)")
 [ -z "$cmd" ] && exit 0
 if [[ "$cmd" =~ ^cd[[:space:]]+([^\&\;\|]+)[[:space:]]*\&\& ]]; then
     target="${BASH_REMATCH[1]}"
@@ -155,12 +157,11 @@ done
 indexed_path() {
     local d="$1"
     case "$d" in \~) d="$HOME" ;; \~/*) d="$HOME/${d#\~/}" ;; esac
-    case "$d" in /*) ;; *) d="${cwd:-$PWD}/$d" ;; esac
+    is_absolute "$d" || d="${cwd:-$PWD}/$d"
     d=$(readlink -m "$d" 2>/dev/null) || return 1
     while [ -n "$d" ]; do
         [ -d "$d/.codegraph" ] && return 0
-        [ "$d" = "/" ] && return 1
-        d=$(dirname "$d")
+        d=$(parent "$d")
     done
     return 1
 }

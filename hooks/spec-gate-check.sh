@@ -29,9 +29,11 @@ FREE_FILES=${WORKFLOW_SPEC_GATE_FREE_FILES:-2}
 WINDOW_MIN=${WORKFLOW_SPEC_GATE_WINDOW_MIN:-120}
 TTL_MIN=${WORKFLOW_SPEC_GATE_TTL_MIN:-480}
 
+# shellcheck source-path=SCRIPTDIR source=lib/paths.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/paths.sh"
 input=$(cat)
-path=$(jq -r '.tool_input.file_path // .tool_input.notebook_path // empty' <<<"$input" 2>/dev/null)
-cwd=$(jq -r '.cwd // empty' <<<"$input" 2>/dev/null)
+path=$(slashed "$(jq -r '.tool_input.file_path // .tool_input.notebook_path // empty' <<<"$input" 2>/dev/null)")
+cwd=$(slashed "$(jq -r '.cwd // empty' <<<"$input" 2>/dev/null)")
 tool=$(jq -r '.tool_name // empty' <<<"$input" 2>/dev/null)
 
 # validate_spec <file>: sets `reason` (empty = the spec carries a real review). It never covers
@@ -68,8 +70,8 @@ collect_roots() {
             roots="${roots:+$roots
 }$d"
         fi
-        [ "$d" = "/" ] && break
-        d=$(dirname "$d")
+        d=$(parent "$d")
+        [ -n "$d" ] || break
     done
 }
 
@@ -88,14 +90,16 @@ if [ "$tool" = "ExitPlanMode" ]; then
     # Paths with spaces are unsupported; markup characters and globs end a path.
     # `[ ] , : =` end a path too: markdown links, `Spec:/abs/x.md` and `x,.claude/...` glue them on.
     NC="[^][[:space:]\`'\"()<>*?,:=]"
-    mapfile -t named < <(grep -oE -e "${NC}*\\.claude/specs/${NC}+\\.md" \
-                                  -e "${NC}*\\.claude/plans/${NC}*-agent-${NC}*\\.md" <<<"$plan" | awk '!seen[$0]++')
+    # A drive letter keeps its colon, and a backslash separates like a slash.
+    DRIVE='(\b[A-Za-z]:)?'
+    mapfile -t named < <(grep -oE -e "$DRIVE${NC}*\\.claude/specs/${NC}+\\.md" \
+                                  -e "$DRIVE${NC}*\\.claude/plans/${NC}*-agent-${NC}*\\.md" <<<"${plan//\\//}" | awk '!seen[$0]++')
     # resolve <named path> -> the existing file it points at, or empty. A relative path is tried
     # against cwd, the git toplevel, then each opted-in root: plans quote repo-relative paths.
     resolve() {
         local c="$1" b
         case "$c" in \~/*) c="$HOME/${c#\~/}" ;; esac
-        if [[ "$c" == /* ]]; then
+        if is_absolute "$c"; then
             [ -f "$c" ] && readlink -m "$c"
             return 0
         fi
@@ -113,7 +117,7 @@ if [ "$tool" = "ExitPlanMode" ]; then
         else
             # A plan-mode agent file counts only under the canonical $HOME/.claude/plans/: any other
             # `.claude/plans/*-agent-*.md` is somebody else's file, not a spec.
-            [[ "$cc" == /* ]] || continue
+            is_absolute "$cc" || continue
             f=$(readlink -m "$cc")
             case "$f" in "$home"/.claude/plans/*-agent-*.md) ;; *) continue ;; esac
             [ -f "$f" ] || f=""
@@ -122,7 +126,7 @@ if [ "$tool" = "ExitPlanMode" ]; then
         # The owner walk also runs for a named spec that does not exist: opt-in is decided first.
         o="${f:-$c}"
         case "$o" in
-            /*/.claude/specs/*) collect_roots "${o%/.claude/specs/*}" ;;
+            /*/.claude/specs/*|[A-Za-z]:/*/.claude/specs/*) collect_roots "${o%/.claude/specs/*}" ;;
         esac
         if [ -n "$f" ]; then files+=("$f"); else missing+=("$c"); fi
     done
@@ -214,7 +218,7 @@ gate_path() {
     local path="$1" start root d gate_dir pointer rel spec cand ok a age newest touched now cutoff kept n
     # Canonicalise BEFORE walking: readlink -f returns empty when an intermediate directory
     # does not exist yet, which is the common case for Write.
-    case "$path" in /*) ;; *) path="${cwd:-$PWD}/$path" ;; esac
+    is_absolute "$path" || path="${cwd:-$PWD}/$path"
     path=$(readlink -m "$path" 2>/dev/null) || return 0
     start=$(dirname "$path")
 
@@ -224,8 +228,8 @@ gate_path() {
     d="$start"
     while :; do
         if [ -d "$d/.claude/.spec-gate" ]; then root="$d"; break; fi
-        [ "$d" = "/" ] && break
-        d=$(dirname "$d")
+        d=$(parent "$d")
+        [ -n "$d" ] || break
     done
     # Not enabled here — stay out of the way.
     [ -n "$root" ] || return 0
@@ -262,8 +266,8 @@ gate_path() {
                 a=$(dirname "$root")
                 while :; do
                     if [ -d "$a/.claude/.spec-gate" ]; then case "$cand" in "$a"/*) ok=1; break ;; esac; fi
-                    [ "$a" = "/" ] && break
-                    a=$(dirname "$a")
+                    a=$(parent "$a")
+                    [ -n "$a" ] || break
                 done
             fi
             [ "$ok" = 1 ] && [ -f "$cand" ] && spec="$cand"
@@ -348,7 +352,7 @@ if [ "$tool" = "Bash" ]; then
     if grep -qE '(^|[[:space:];&|(])(python[0-9.]*|node|perl|ruby)([[:space:]]|$)' <<<"$shell"; then
         code="$cmd"
         while IFS= read -r s; do
-            case "$s" in /*) ;; *) s="${cwd:-$PWD}/$s" ;; esac
+            is_absolute "$s" || s="${cwd:-$PWD}/$s"
             [ -f "$s" ] && code="$code
 $(head -c 200000 "$s" 2>/dev/null)"
         done < <(grep -oE '(python[0-9.]*|node|perl|ruby)([[:space:]]+-[A-Za-z]+)*[[:space:]]+[^-[:space:]][^[:space:]]*\.(py|js|mjs|cjs|pl|rb)' <<<"$shell" \
@@ -361,7 +365,8 @@ $(head -c 200000 "$s" 2>/dev/null)"
     while IFS=$'\t' read -r kind t; do
         [ -n "$t" ] || continue
         case "$t" in \~/*) t="$HOME/${t#\~/}" ;; esac
-        case "$t" in /*) abs="$t" ;; *) abs="${cwd:-$PWD}/$t" ;; esac
+        abs=$(slashed "$t")
+        is_absolute "$abs" || abs="${cwd:-$PWD}/$abs"
         abs=$(readlink -m "$abs" 2>/dev/null) || continue
         [ -d "$abs" ] && continue
         if [ "$kind" = I ]; then

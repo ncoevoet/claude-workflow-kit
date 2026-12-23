@@ -388,6 +388,22 @@ check "missing cd target -> cwd (gated)"      2 commit-gate-check.sh "$(cg "$rep
 check "missing cd target -> cwd (non-gated)"  0 commit-gate-check.sh "$(cg "$plain" "cd $plain/nope && git commit -m x")"
 check "unexpanded variable -> cwd"            2 commit-gate-check.sh "$(cg "$repo"  "cd \$TARGET && git commit -m x")"
 
+# A Windows drive path is absolute. `D:` stands for the drive here: a directory below the hook's
+# own cwd, which only a path left as it is can reach.
+drives=$(mktemp -d)
+mkdir -p "$drives/D:"
+cp -r "$repo" "$drives/D:/gated"
+cp -r "$repo" "$drives/D:\\gated"
+drive_check() { # drive_check <name> <expected-exit> <json>
+    pushd "$drives" >/dev/null || exit 1
+    check "$1" "$2" commit-gate-check.sh "$3"
+    popd >/dev/null || exit 1
+}
+drive_check "cd to a drive path honoured"              2 "$(cg "$plain" "cd D:/gated && git commit -m x")"
+drive_check "git -C with a drive path honoured"        2 "$(cg "$plain" "git -C D:/gated commit -m x")"
+drive_check "quoted drive path with a backslash"       2 "$(cg "$plain" "cd 'D:\\\\gated' && git commit -m x")"
+drive_check "missing drive path -> cwd (non-gated)"    0 "$(cg "$plain" "cd D:/nope && git commit -m x")"
+
 # ~ is expanded, against a throwaway HOME so the real one is never touched.
 thome=$(mktemp -d)
 (
@@ -423,7 +439,7 @@ check "unresolvable -C keeps the dir"         2 commit-gate-check.sh "$(cg "$pla
 check "-C after the subcommand is a ref"      2 commit-gate-check.sh "$(cg "$repo"  "git commit -C $plain -m x")"
 check "-C inside a message is not a flag"     0 commit-gate-check.sh "$(cg "$plain" "git commit -m 'reuse -C $repo here'")"
 
-rm -rf "$repo" "$repo2" "$plain" "$thome" "$RUN_TRACKED_DIR"
+rm -rf "$repo" "$repo2" "$plain" "$drives" "$thome" "$RUN_TRACKED_DIR"
 
 echo
 echo "== spec-gate-check.sh =="

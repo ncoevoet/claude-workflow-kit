@@ -24,13 +24,15 @@
 # orchestrator's compaction checkpoint file. Prose is advisory; this hook is not.
 set -u
 command -v jq >/dev/null 2>&1 || exit 0
+# shellcheck source-path=SCRIPTDIR source=lib/paths.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/paths.sh"
 input=$(cat)
 
 agent_id=$(jq -r '.agent_id // empty' <<<"$input" 2>/dev/null)
 [ -n "$agent_id" ] || exit 0   # main session — not ours to gate
 
 tool=$(jq -r '.tool_name // empty' <<<"$input" 2>/dev/null)
-cwd=$(jq -r '.cwd // empty' <<<"$input" 2>/dev/null)
+cwd=$(slashed "$(jq -r '.cwd // empty' <<<"$input" 2>/dev/null)")
 
 report_instead="Report the need back to the orchestrator instead — it owns git state and the compaction checkpoint, and can act on this directly."
 
@@ -57,8 +59,8 @@ case "$tool" in
         d="$cwd"
         while :; do
             if [ -f "$d/.claude/subagent-deny.txt" ]; then deny="$d/.claude/subagent-deny.txt"; break; fi
-            [ "$d" = "/" ] && break
-            d=$(dirname "$d")
+            d=$(parent "$d")
+            [ -n "$d" ] || break
         done
         if [ -n "$deny" ]; then
             while IFS= read -r pat; do
@@ -73,9 +75,9 @@ case "$tool" in
         ;;
     Write|Edit|MultiEdit|NotebookEdit)
         # (c) the orchestrator's compaction checkpoint is not a subagent's to touch.
-        path=$(jq -r '.tool_input.file_path // .tool_input.notebook_path // empty' <<<"$input" 2>/dev/null)
+        path=$(slashed "$(jq -r '.tool_input.file_path // .tool_input.notebook_path // empty' <<<"$input" 2>/dev/null)")
         [ -n "$path" ] || exit 0
-        case "$path" in /*) ;; *) path="${cwd:-$PWD}/$path" ;; esac
+        is_absolute "$path" || path="${cwd:-$PWD}/$path"
         path=$(readlink -m "$path" 2>/dev/null) || exit 0
         case "$path" in
             */.claude/.compact-gate/*)
