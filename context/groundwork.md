@@ -31,6 +31,13 @@ widen scope silently.
 For any non-trivial task (new feature, multi-file change, refactor, or ambiguous scope), run these seven
 phases in order before and during the change. Skip the whole flow for trivial edits.
 
+| Change | Plan and spec | Adversarial spec review | At commit | Before the merge request |
+|---|---|---|---|---|
+| Docs, texts, typo | none | none | only what the hook asks | none |
+| Small fix, 1–2 files | pre-edit list | none | delta gate | full review, once |
+| Feature, or 3+ files | both | when it touches a server or public contract, access rights, shared state or a base class | delta gate | full review, once |
+| Backport | none | none | delta gate, when a conflict was edited | none |
+
 ### 1. FRAME
 
 - Restate the task in one line and name the CORE PROBLEM — the underlying need, not the surface request.
@@ -54,18 +61,19 @@ phases in order before and during the change. Skip the whole flow for trivial ed
   lowercased, non-alphanumerics → `-`, deduped; `-2`, `-3` on collision). In plan mode, write it
   into the session's plan file and copy it to `.claude/specs/` after approval.
 - Per step: description · key decision · chosen default · verify method · affected files.
-- **Adversarial spec review (before GATE).** An independent opus subagent (Refuter role) that has
-  NOT seen your exploration tries to prove the spec incomplete across six categories; you
-  adjudicate, patch, and record the outcome under a final `## Adversarial review` section — or
-  "none found" plus the six checks run. One pass. Hook-enforced (`spec-gate-check.sh`) in repos
-  that opt in with `mkdir -p .claude/.spec-gate`.
+- **Adversarial spec review (before GATE), for the changes the table names.** An independent opus
+  subagent (Refuter role) that has NOT seen your exploration tries to prove the spec incomplete
+  across six categories; you adjudicate, patch, and record the outcome under a final
+  `## Adversarial review` section — or "none found" plus the six checks run. One pass. Any other
+  spec says `Adversarial review: not needed — <reason>` on a line of its own instead.
+  Hook-enforced (`spec-gate-check.sh`) in repos that opt in with `mkdir -p .claude/.spec-gate`.
 - Skeleton, field rules and the adversary prompt: `@@KIT@@/context/reference/spec-template.md`.
 
 ### 5. GATE
 
 - Call **ExitPlanMode** for explicit approval; edit no file until the user approves. In opt-in
-  repos the plan must name its spec, carry its own `## Adversarial review`, or say
-  `Spec: none — <reason>`.
+  repos the plan must name its spec, carry its own `## Adversarial review` (or its
+  "not needed" line), or say `Spec: none — <reason>`.
 
 ### 6. BUILD
 
@@ -80,8 +88,10 @@ phases in order before and during the change. Skip the whole flow for trivial ed
 
 ### 7. REVIEW
 
-- Any multi-file change gets an **independent review of the integrated diff** (refuter) before
-  shipping; fix CRITICAL/IMPORTANT, re-run the static gates.
+- **One full review of the whole branch, before its merge request**: `/review-all:review-all gate
+  --fix --full vs origin/<target>` with review-all 0.15.0 or later (0.14: drop `--full`), else a refuter over
+  the integrated diff. Fix CRITICAL/IMPORTANT, re-run the static gates, commit the fixes through the delta gate. Do
+  not repeat it per commit: the delta gate covers what changes after it.
 
 Rationale, worked failures and the plan-mode details for phases 4–7:
 `@@KIT@@/context/reference/build-phases.md` — read it when you reach SPEC.

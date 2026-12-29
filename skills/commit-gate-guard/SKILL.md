@@ -40,7 +40,11 @@ In order:
 2. Absent → the merge-base with the default branch
    (`git merge-base HEAD "$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || echo origin/main)"`).
    First run on a branch reviews the whole branch, which is the honest default.
-3. Detached/shallow/no upstream → fall back to `git diff --cached` alone and **say so** in the
+3. A backport (cherry-pick onto a release branch) → `git diff --cached` alone, and only when a
+   conflict was edited: the change was reviewed on its own branch, and the merge-base with the
+   default branch would pull in the whole release line. Run the gate before
+   `git cherry-pick --continue` or `git merge --continue`: the hook only sees `git commit`.
+4. Detached/shallow/no upstream → fall back to `git diff --cached` alone and **say so** in the
    verdict, so the reader knows the scope was narrowed.
 
 The delta is then everything between the baseline and the about-to-be-committed state:
@@ -79,7 +83,7 @@ grep -ls 'gate --fix' ~/.claude/plugins/cache/*/review-all/*/skills/review-all/r
 
    ```sh
    cd "$(git rev-parse --show-toplevel)"
-   git diff --cached --name-only -z "$BASELINE" |            # baseline 3: leave "$BASELINE" out
+   git diff --cached --name-only -z "$BASELINE" |            # baselines 3 and 4: leave "$BASELINE" out
      xargs -0 -r git --literal-pathspecs diff --name-only --
    ```
 
@@ -99,7 +103,7 @@ grep -ls 'gate --fix' ~/.claude/plugins/cache/*/review-all/*/skills/review-all/r
    ```
 
 2. **Run the `review-all` skill from this session** (`review-all:review-all` for the plugin) with
-   the arguments `gate --fix since <baseline sha> --staged`. With baseline 3 (staged diff only) they are
+   the arguments `gate --fix since <baseline sha> --staged`. With baselines 3 and 4 (staged diff only) they are
    `gate --fix --staged`. Two things to carry into that run:
    - its `brief` slot also states **what changed and why, and the invariant the change is meant to
      hold**; where a boolean condition, a guard or a precedence chain changed, it asks for the
@@ -266,10 +270,14 @@ ran, and this proves the run it depended on actually finished.
 - No commit, no amend, no push, and no source edit of your own: a finding `gate --fix` could not
   fix goes back to the caller. Writing the two marker files and staging the gate's own edits is
   permitted.
-- 3a costs a full review of the delta on every commit with code in it: six to ten agents, a
-  verifier per agent that found something, and a second, smaller review when something was fixed.
-  An unchanged delta resumes instead of re-running. `skipAgents` in the repository's
-  `.claude/review-all.json` drops axes that do not pay there.
+- 3a runs the axes `gateAgents` names in the repository's `.claude/review-all.json` (review-all
+  0.15.0 or later), each only when the delta holds files for it: one to four agents with
+  `["02-bugs-security", "06-security-deep-dive", "08-test-quality", "09-api-contract"]`. Without the
+  key it runs every axis on every commit, six to ten agents. Add a verifier per agent that found
+  something, and a second, smaller review when something was fixed. An unchanged delta resumes
+  instead of re-running. `skipAgents` drops an axis everywhere.
+- This gate does not replace the full review of the branch, `gate --fix --full vs origin/<target>`,
+  once before the merge request. Do not run that one per commit.
 - Cite evidence: `file:line` and the failing input, never "looks wrong".
 - Run no test suite here: the review stays on commit, tests run in the pre-push hook. If the
   repository's pre-push hook runs no tests, say so in the verdict — never fall back to running

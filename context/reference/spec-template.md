@@ -47,6 +47,13 @@ The main thread writes ONE file: `.claude/specs/<slug>.md` — or, in plan mode,
 - <BLOCKER/GAP/NOTE findings with verdicts, or "none found" + the 6 checks run>
 ```
 
+The review is for a change that touches a server or public contract, access rights, shared state or a
+base class. Any other spec replaces that last section by one line of its own, with a real reason:
+
+```markdown
+Adversarial review: not needed — <why this change touches none of them>
+```
+
 ### Field rules
 
 - **key decision** — the one fork that step turns on; if a step has none, it is probably too granular — merge it.

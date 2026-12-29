@@ -18,6 +18,9 @@
 # (`.claude/specs/*.md` under an opted-in repo, or a plan-mode agent file
 # `~/.claude/plans/*-agent-*.md`) carrying a reviewed `## Adversarial review`, carry that section
 # inline (the main thread's own plan file), or declare `Spec: none — <reason>`.
+#
+# A spec whose change touches no contract, access right, shared state or base class needs no
+# adversary: `Adversarial review: not needed — <reason>` on a line of its own replaces the section.
 set -u
 [ "${WORKFLOW_SPEC_GATE:-}" = "off" ] && exit 0
 # Without jq every field below reads empty; fail open rather than block on a parsing gap.
@@ -37,11 +40,20 @@ path=$(posix_path "$(jq -r '.tool_input.file_path // .tool_input.notebook_path /
 cwd=$(posix_path "$(jq -r '.cwd // empty' <<<"$input" 2>/dev/null)")
 tool=$(jq -r '.tool_name // empty' <<<"$input" 2>/dev/null)
 
+# waived: stdin says on a line of its own that the change needs no adversarial review, and why. The
+# reason starts with a letter or a digit, so an unfilled `<reason>` or a rule of dashes is not one,
+# and fenced blocks are skipped: the template quoted in a spec waives nothing.
+waived() {
+    awk '/^[[:space:]]*(```|~~~)/{fence=!fence;next} !fence' |
+        grep -iE '^[[:space:]>*_`0-9.)-]*adversarial[[:space:]]+review[*_]*:[*_]*[[:space:]]*not needed[*_]*[[:space:]]*(—|–|-)+[[:space:]]*[[:alnum:]].{2,}' >/dev/null
+}
+
 # validate_spec <file>: sets `reason` (empty = the spec carries a real review). It never covers
 # "no spec found" — callers decide what a missing file means.
 validate_spec() {
     local body n
     reason=""
+    waived < "$1" && return 0
     body=$(awk '/^##[[:space:]]*[Aa]dversarial[[:space:]]+[Rr]eview/{f=1;next} f&&/^## /{exit} f' "$1")
     if [ -z "$(tr -d '[:space:]' <<<"$body")" ]; then
         reason="$1 has no '## Adversarial review' section"
@@ -145,7 +157,7 @@ if [ "$tool" = "ExitPlanMode" ]; then
     # Inline spec: the main thread wrote spec + review into its own plan file. It applies when the
     # plan names no existing spec file — naming the .claude/specs/ target it will be copied to
     # after approval (groundwork phase 4) must not turn into "names a file that does not exist".
-    if [ "${#files[@]}" -eq 0 ] && grep -qE '^##[[:space:]]*[Aa]dversarial[[:space:]]+[Rr]eview' <<<"$plan"; then
+    if [ "${#files[@]}" -eq 0 ] && { waived <<<"$plan" || grep -qE '^##[[:space:]]*[Aa]dversarial[[:space:]]+[Rr]eview' <<<"$plan"; }; then
         if ! inline=$(mktemp 2>/dev/null); then
             echo "Plan approval blocked — cannot create a temp file to validate the inline review." >&2
             exit 2
@@ -211,6 +223,7 @@ if [ "$tool" = "ExitPlanMode" ]; then
     echo "Plan approval blocked — $reason." >&2
     echo "Groundwork phase 4 (SPEC) runs before phase 5 (GATE): the main thread writes .claude/specs/<slug>.md (in plan mode: inline in its plan file), then an independent opus adversary reviews it. Name that path in the plan, or keep the spec inline." >&2
     echo "Record the adjudicated findings in the spec under '## Adversarial review' — either BLOCKER/GAP/NOTE entries, or 'none found' plus the 6 checks you ran (list items or table rows both count)." >&2
+    echo "A change that touches no contract, access right, shared state or base class: put 'Adversarial review: not needed — <reason>' on its own line instead." >&2
     echo "Work that genuinely needs no spec: put 'Spec: none — <reason>' on its own line in the plan. To disable the gate for a session, set WORKFLOW_SPEC_GATE=off." >&2
     exit 2
 fi
@@ -312,6 +325,7 @@ gate_path() {
     fi
     echo "This is file $n+ in the last ${WINDOW_MIN}m, so it is not a trivial edit. Groundwork phase 4 (SPEC): the main thread writes $root/.claude/specs/<slug>.md, then an independent opus adversary reviews it." >&2
     echo "Record the adjudicated findings in the spec under '## Adversarial review' — either BLOCKER/GAP/NOTE entries, or 'none found' plus the 6 checks you ran (list items or table rows both count)." >&2
+    echo "A change that touches no contract, access right, shared state or base class: put 'Adversarial review: not needed — <reason>' on its own line instead." >&2
     echo "Slug = task lowercased, non-alphanumerics -> '-'. To disable the gate for a session, set WORKFLOW_SPEC_GATE=off." >&2
     return 2
 }

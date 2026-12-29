@@ -14,6 +14,7 @@
 | R5 | **A near-duplicate traversal.** A new tree/graph walk that reimplements the for/try/switch shape of an existing one instead of extending it. | Before accepting a new traversal function, search the codebase (grep or a structural index) for an existing one over the same data shape. Two walks that would both need the same bug fixed independently are the same walk written twice. |
 | R6 | **Prose drifts from code.** A comment, docstring, module guide or generated-doc example asserts something the code no longer does. | Re-read every claim the diff's comments/docs make against the code they describe, including examples — an example that the code itself would reject is a caught lie, not a style nit. |
 | R7 | **Vacuous spec.** A test that passes whether or not the fix is present — it asserts a shape, not the behavior; or it pins the wrong failure. | **Revert the fix and re-run the spec.** If it does not go red, it proves nothing. This is the single highest-value check in this list — run it even when time is short. |
+| R8 | **One instance fixed, siblings left.** A finding or a review thread is fixed only where it was reported; or a proposed fix changes the order of writes and nobody checked that the server accepts it. | Write the pattern as a search and run it over every file of the merge request, not only the delta; list each hit as fixed or cleared. For a fix that reorders or splits writes, read the server code that accepts or refuses them. |
 
 Also check on every pass, regardless of task:
 

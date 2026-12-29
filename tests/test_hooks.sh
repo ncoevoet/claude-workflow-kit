@@ -679,6 +679,23 @@ rm -f "$pf"
 inline_ok=$'# Plan\n\n## Steps\n1. x\n\n## Adversarial review\n\n- BLOCKER: a\n- GAP: b\n- NOTE: c\n'
 check "plan, inline reviewed spec -> allowed"      0 spec-gate-check.sh "$(pm "$inline_ok")"
 check "plan, inline thin review -> blocked"        2 spec-gate-check.sh "$(pm $'# Plan\n\n## Adversarial review\n\nlooks fine\n')"
+# A change that needs no adversary says so, with a reason, on a line of its own.
+no_adv='Adversarial review: not needed — local fix, no contract or shared state'
+check "plan, no adversary needed -> allowed"        0 spec-gate-check.sh "$(pm $'# Plan\n\n## Steps\n1. x\n\n'"$no_adv")"
+check "plan, no adversary, bold bullet -> allowed"  0 spec-gate-check.sh "$(pm '- **Adversarial review:** not needed - layout only, one template')"
+check "plan, no adversary, no reason -> blocked"    2 spec-gate-check.sh "$(pm 'Adversarial review: not needed')"
+check "plan, no adversary, template reason -> blocked" 2 spec-gate-check.sh "$(pm 'Adversarial review: not needed — <reason>')"
+check "plan, no adversary, long placeholder -> blocked" 2 spec-gate-check.sh "$(pm 'Adversarial review: not needed — <why this change touches none of them>')"
+check "plan, no adversary, dashes only -> blocked"  2 spec-gate-check.sh "$(pm 'Adversarial review: not needed — ------------------')"
+check "plan, no adversary, quoted in a fence -> blocked" 2 spec-gate-check.sh "$(pm $'# Plan\n\n```markdown\n'"$no_adv"$'\n```\n')"
+check "plan, no adversary, short reason -> allowed" 0 spec-gate-check.sh "$(pm 'Adversarial review: not needed — CSS only')"
+check "plan, no adversary, all bold -> allowed"     0 spec-gate-check.sh "$(pm '1. **Adversarial review: not needed** — docs only')"
+check "plan, no adversary, mid-sentence -> blocked" 2 spec-gate-check.sh "$(pm "The gate accepts $no_adv")"
+printf '# Spec: x\n\n## Steps\n1. do it\n\n%s\n' "$no_adv" > "$SPEC_DIR/noadv.md"
+rm -f "$sg/.claude/.spec-gate/current" # else the pointer of an earlier test opens the edit below
+check "plan, spec that needs no adversary -> allowed" 0 spec-gate-check.sh "$(pm "Spec: $SPEC_DIR/noadv.md")"
+WORKFLOW_SPEC_GATE_FREE_FILES=0 check "edit under that spec -> allowed" 0 spec-gate-check.sh "$(ed "$deep/noadv.ts")"
+rm -f "$SPEC_DIR/noadv.md" "$sg/.claude/.spec-gate/current"
 # The canonical home plan file becomes the Edit-path pointer; a non-home plans file never does.
 fake_home=$(mktemp -d); mkdir -p "$fake_home/.claude/plans"
 hp="$fake_home/.claude/plans/main-plan.md"; printf '%s' "$inline_ok" > "$hp"

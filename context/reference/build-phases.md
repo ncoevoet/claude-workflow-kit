@@ -22,6 +22,10 @@
   `verify:` checks that cannot fail; unhandled edge/error paths; premises the tree contradicts;
   step-to-step contracts that don't line up. It returns BLOCKER / GAP / NOTE findings with
   evidence and edits nothing. Re-check only the fixes — no adversary/writer ping-pong.
+- **When it is not needed.** The adversary pays where a wrong premise is expensive and the tests share
+  it: a server or public contract, access rights, shared state, a base class. A layout, a new column or
+  a local fix gets the line `Adversarial review: not needed — <reason>`, and the full review before the
+  merge request reads the code instead.
 - **Plan mode.** Plan mode allows writing only the session's plan file. Put the spec, including
   its `## Adversarial review` section, in that file; the ExitPlanMode gate validates the plan text
   itself when it names no spec file. After approval, copy the spec to `.claude/specs/<slug>.md`.
@@ -30,7 +34,8 @@
 
 - The gate *uses* native `ExitPlanMode` — it does not replace plan mode. In opt-in repos it is
   enforced from the plan text: a named spec path that validates, an inline
-  `## Adversarial review`, or a `Spec: none — <reason>` waiver.
+  `## Adversarial review` or the line `Adversarial review: not needed — <reason>`, or a
+  `Spec: none — <reason>` waiver.
 
 ## 6. BUILD
 
@@ -53,5 +58,5 @@
   steps agreed on wrongly, or a safety promise a docstring makes and the code breaks. A change
   once passed every gate — full suites, lint, typecheck — while containing a bug that destroyed
   files the user had explicitly kept; only reading the integrated whole found it.
-- One pass is not enough on a large diff, and the review's own findings need the same scepticism
-  as any other agent's.
+- The review's own findings need the same scepticism as any other agent's. Its verdict file must
+  say `"scope": "full"`: a gate that ran only the axes of `gateAgents` is not this review.
